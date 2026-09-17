@@ -110,12 +110,15 @@
 
       <!-- COLLISION: always a primitive. See the policy note in
            common_properties.xacro. -->
+      <!-- DEMO_NO_COLLISION: no contact in kinematic demo mode -->
+      <xacro:unless value="${demo_mode}">
       <collision>
         <origin xyz="${coxa_length/2} 0 0" rpy="0 ${pi/2} 0"/>
         <geometry>
           <cylinder radius="${coxa_radius}" length="${coxa_length}"/>
         </geometry>
       </collision>
+      </xacro:unless>
 
       <!-- Inertia is about the segment's centre of mass, which for a
            uniform cylinder is its midpoint, hence the same x offset. -->
@@ -183,12 +186,15 @@
         </visual>
       </xacro:unless>
 
+      <!-- DEMO_NO_COLLISION: no contact in kinematic demo mode -->
+      <xacro:unless value="${demo_mode}">
       <collision>
         <origin xyz="${femur_length/2} 0 0" rpy="0 ${pi/2} 0"/>
         <geometry>
           <cylinder radius="${femur_radius}" length="${femur_length}"/>
         </geometry>
       </collision>
+      </xacro:unless>
 
       <xacro:inertial_cylinder_x mass="${femur_mass}"
                                  radius="${femur_radius}"
@@ -246,12 +252,15 @@
         </visual>
       </xacro:unless>
 
+      <!-- DEMO_NO_COLLISION: no contact in kinematic demo mode -->
+      <xacro:unless value="${demo_mode}">
       <collision>
         <origin xyz="${tibia_length/2} 0 0" rpy="0 ${pi/2} 0"/>
         <geometry>
           <cylinder radius="${tibia_radius}" length="${tibia_length}"/>
         </geometry>
       </collision>
+      </xacro:unless>
 
       <xacro:inertial_cylinder_x mass="${tibia_mass}"
                                  radius="${tibia_radius}"
@@ -296,12 +305,15 @@
         <material name="foot_black"/>
       </visual>
 
+      <!-- DEMO_NO_COLLISION: no contact in kinematic demo mode -->
+      <xacro:unless value="${demo_mode}">
       <collision>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
           <sphere radius="${foot_radius}"/>
         </geometry>
       </collision>
+      </xacro:unless>
 
       <!-- Small but NON ZERO. A zero mass link carrying a collision
            geometry is a singular mass matrix waiting to happen. Some

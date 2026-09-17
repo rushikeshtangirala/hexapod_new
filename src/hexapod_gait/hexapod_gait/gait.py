@@ -157,7 +157,7 @@ class GaitParams:
     # 0.19 out, 0.12 down gives D = 0.176 m from the femur joint, 77% of the
     # 0.230 m femur+tibia reach: knee properly bent, with vertical compliance
     # to absorb touchdown. Ground clearance under the chassis is 0.0625 m.
-    stance_radius: float = 0.19
+    stance_radius: float = 0.26
     stance_height: float = -0.12
 
     # Safety clamp on stride length. Bounds how far a foot can stray from

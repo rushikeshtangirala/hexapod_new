@@ -359,8 +359,8 @@
        before anything clamps.
   ==================================================================== -->
   <xacro:property name="stance_coxa_angle"  value="0.0"/>
-  <xacro:property name="stance_femur_angle" value="0.0865"/>
-  <xacro:property name="stance_tibia_angle" value="1.3979"/>
+  <xacro:property name="stance_femur_angle" value="-0.3335"/>
+  <xacro:property name="stance_tibia_angle" value="1.5424"/>
 
   <!-- Joint damping and friction.
        damping  : viscous, torque proportional to joint velocity, N*m*s/rad

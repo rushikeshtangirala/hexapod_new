@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""
+stem_mission.py : the agricultural loop.  SEARCH -> APPROACH -> SPRAY -> repeat
+
+RUN (demo.launch.py and stem_detector already running):
+    python3 ~/hexapod_ws/tools/stem_mission.py --ros-args -p use_sim_time:=true
+
+=============================================================================
+THE IDEA
+=============================================================================
+The detector only answers "where is the BIGGEST green stem in view, relative
+to me?"  That alone is not enough, for two reasons:
+
+  1. After spraying stem A, stem A is still the biggest thing in the camera.
+     A controller that just follows the detector would spray A forever.
+  2. While walking to stem B, stem A can come back into view and "steal" the
+     detection.
+
+So this node converts every detection into the WORLD frame, using the robot
+pose (TF world -> base_link, published by body_driver). In the world frame a
+stem never moves, which gives us two things for free:
+
+  * a MEMORY of sprayed stems: any detection within `same_stem_radius` of a
+    sprayed stem is ignored.
+  * a LOCKED TARGET: once a new stem is confirmed, we steer to its stored
+    world position using odometry. Fresh detections only refine it if they
+    agree with it, so a different stem entering the frame cannot hijack us.
+
+=============================================================================
+STATES
+=============================================================================
+  SEARCH    turn in place: left to +60 deg, right to -60 deg, then a full turn.
+            A stem seen `confirm_hits` times at the same place becomes target.
+  APPROACH  turn toward the target, walk when roughly facing it, stop at
+            `standoff` metres from base_link.
+  SPRAY     stand still, publish /spray = True for `spray_time` s, remember it.
+  DONE      all stems sprayed, or a full search turn found nothing new.
+
+Topics
+  sub  /stem/position   geometry_msgs/PointStamped   (base_link)
+  pub  /cmd_vel         geometry_msgs/Twist
+  pub  /spray           std_msgs/Bool
+  pub  /mission/state   std_msgs/String
+"""
+
+from __future__ import annotations
+
+import math
+
+# ----------------------------------------------------------------------------
+# PART 1: pure logic, no ROS. Testable on its own.
+# ----------------------------------------------------------------------------
+
+
+def wrap(a: float) -> float:
+    """Wrap an angle to (-pi, pi]."""
+    return math.atan2(math.sin(a), math.cos(a))
+
+
+class MissionLogic:
+    def __init__(self, max_lin=0.08, max_ang=0.30, standoff=0.30,
+                 same_stem_radius=0.25, confirm_hits=3, spray_time=3.0,
+                 max_stems=3, approach_timeout=180.0):
+        self.max_lin = max_lin
+        self.max_ang = max_ang
+        self.standoff = standoff
+        self.same_r = same_stem_radius
+        self.confirm_hits = confirm_hits
+        self.spray_time = spray_time
+        self.max_stems = max_stems
+        self.approach_timeout = approach_timeout
+
+        self.state = "SEARCH"
+        self.sprayed: list[tuple[float, float]] = []
+        self.target: tuple[float, float] | None = None
+        self.candidate: tuple[float, float] | None = None
+        self.hits = 0
+        self.t_state = 0.0          # time the current state started
+        self.log: list[str] = []
+
+        # search sweep: accumulated turn targets relative to search start
+        self.sweep = [math.radians(60), math.radians(-60),
+                      math.radians(-60) + 2 * math.pi]
+        self.sweep_i = 0
+        self.turned = 0.0
+        self.last_yaw: float | None = None
+
+    # -- helpers -------------------------------------------------------------
+    def _set(self, state: str, now: float, msg: str) -> None:
+        self.state = state
+        self.t_state = now
+        self.log.append(f"[{now:7.1f}s] {state:8s} {msg}")
+
+    def _is_sprayed(self, p) -> bool:
+        return any(math.dist(p, s) < self.same_r for s in self.sprayed)
+
+    def _start_search(self, now: float, msg: str) -> None:
+        self.target = None
+        self.candidate = None
+        self.hits = 0
+        self.sweep_i = 0
+        self.turned = 0.0
+        self.last_yaw = None
+        self._set("SEARCH", now, msg)
+
+    # -- input: one detection, already converted to WORLD frame --------------
+    def on_detection(self, p: tuple[float, float], now: float) -> None:
+        if self._is_sprayed(p):
+            return                              # reason 1 in the docstring
+
+        if self.state == "APPROACH" and self.target is not None:
+            if math.dist(p, self.target) < self.same_r:
+                # refine: low-pass so one noisy frame cannot jerk the target
+                a = 0.3
+                self.target = (self.target[0] + a * (p[0] - self.target[0]),
+                               self.target[1] + a * (p[1] - self.target[1]))
+            return                              # reason 2: other stems ignored
+
+        if self.state == "SEARCH":
+            if self.candidate and math.dist(p, self.candidate) < self.same_r:
+                self.hits += 1
+            else:
+                self.candidate, self.hits = p, 1
+            if self.hits >= self.confirm_hits:
+                self.target = p
+                self._set("APPROACH", now,
+                          f"target locked at world ({p[0]:.2f}, {p[1]:.2f})")
+
+    # -- control step: robot pose in, (vx, wz, spray) out --------------------
+    def step(self, x: float, y: float, yaw: float, now: float):
+        if self.state == "SEARCH":
+            if self.last_yaw is not None:
+                self.turned += wrap(yaw - self.last_yaw)
+            self.last_yaw = yaw
+            goal = self.sweep[self.sweep_i]
+            err = goal - self.turned
+            if abs(err) < math.radians(3):
+                self.sweep_i += 1
+                if self.sweep_i >= len(self.sweep):
+                    self._set("DONE", now, "full search turn, nothing new")
+                    return 0.0, 0.0, False
+            wz = math.copysign(self.max_ang * 0.8, err)
+            return 0.0, wz, False
+
+        if self.state == "APPROACH":
+            dx, dy = self.target[0] - x, self.target[1] - y
+            dist = math.hypot(dx, dy)
+            herr = wrap(math.atan2(dy, dx) - yaw)
+            if dist <= self.standoff:
+                self._set("SPRAY", now, f"arrived, {dist:.2f} m from stem")
+                return 0.0, 0.0, True
+            if now - self.t_state > self.approach_timeout:
+                self.sprayed.append(self.target)     # skip it, don't loop
+                self._start_search(now, "approach timed out, skipping stem")
+                return 0.0, 0.0, False
+            wz = max(-self.max_ang, min(self.max_ang, 1.5 * herr))
+            # walk only when roughly facing it; slow down near the stop point
+            vx = 0.0
+            if abs(herr) < math.radians(20):
+                vx = self.max_lin * math.cos(herr) * min(1.0, (dist - self.standoff) / 0.15 + 0.3)
+            return vx, wz, False
+
+        if self.state == "SPRAY":
+            if now - self.t_state >= self.spray_time:
+                self.sprayed.append(self.target)
+                n = len(self.sprayed)
+                if n >= self.max_stems:
+                    self._set("DONE", now, f"sprayed {n} stems, mission complete")
+                    return 0.0, 0.0, False
+                self._start_search(now, f"sprayed stem {n}, searching for next")
+                return 0.0, 0.0, False
+            return 0.0, 0.0, True
+
+        return 0.0, 0.0, False                  # DONE
+
+
+# ----------------------------------------------------------------------------
+# PART 2: the ROS 2 node. Only plumbing: TF in, topics in and out.
+# ----------------------------------------------------------------------------
+
+
+def main() -> None:
+    import rclpy
+    from rclpy.node import Node
+    from rclpy.time import Time
+    from geometry_msgs.msg import PointStamped, Twist
+    from std_msgs.msg import Bool, String
+    from tf2_ros import Buffer, TransformListener
+
+    class StemMission(Node):
+        def __init__(self) -> None:
+            super().__init__("stem_mission")
+            d = self.declare_parameter
+            self.logic = MissionLogic(
+                max_lin=d("max_linear_speed", 0.08).value,
+                max_ang=d("max_angular_speed", 0.30).value,
+                standoff=d("standoff", 0.30).value,
+                same_stem_radius=d("same_stem_radius", 0.25).value,
+                confirm_hits=d("confirm_hits", 3).value,
+                spray_time=d("spray_time", 3.0).value,
+                max_stems=d("max_stems", 3).value,
+            )
+            self.world = d("world_frame", "world").value
+            self.tf = Buffer()
+            TransformListener(self.tf, self)
+
+            self.pub_cmd = self.create_publisher(Twist, "/cmd_vel", 10)
+            self.pub_spray = self.create_publisher(Bool, "/spray", 10)
+            self.pub_state = self.create_publisher(String, "/mission/state", 10)
+            self.create_subscription(PointStamped, "/stem/position", self.on_stem, 10)
+            self.create_timer(0.1, self.on_timer)
+            self.n_log = 0
+            self.get_logger().info("stem_mission up, waiting for TF world -> base_link")
+
+        def pose(self):
+            try:
+                t = self.tf.lookup_transform(self.world, "base_link", Time())
+            except Exception:
+                return None
+            q = t.transform.rotation
+            yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+            return t.transform.translation.x, t.transform.translation.y, yaw
+
+        def now_s(self) -> float:
+            return self.get_clock().now().nanoseconds * 1e-9
+
+        def on_stem(self, msg: PointStamped) -> None:
+            p = self.pose()
+            if p is None:
+                return
+            x, y, yaw = p
+            bx, by = msg.point.x, msg.point.y
+            # base_link -> world: rotate by yaw, then translate
+            wx = x + bx * math.cos(yaw) - by * math.sin(yaw)
+            wy = y + bx * math.sin(yaw) + by * math.cos(yaw)
+            self.logic.on_detection((wx, wy), self.now_s())
+
+        def on_timer(self) -> None:
+            p = self.pose()
+            if p is None:
+                return
+            vx, wz, spray = self.logic.step(*p, self.now_s())
+            cmd = Twist()
+            cmd.linear.x, cmd.angular.z = float(vx), float(wz)
+            self.pub_cmd.publish(cmd)
+            self.pub_spray.publish(Bool(data=spray))
+            self.pub_state.publish(String(data=self.logic.state))
+            while self.n_log < len(self.logic.log):
+                self.get_logger().info(self.logic.log[self.n_log])
+                self.n_log += 1
+
+        def stop(self) -> None:
+            self.pub_cmd.publish(Twist())
+            self.pub_spray.publish(Bool(data=False))
+
+    rclpy.init()
+    node = StemMission()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.stop()
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()

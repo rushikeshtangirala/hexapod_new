@@ -55,6 +55,7 @@ from launch.actions import (
     DeclareLaunchArgument,
     IncludeLaunchDescription,
     TimerAction,
+    ExecuteProcess,
 )
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
@@ -183,5 +184,11 @@ def generate_launch_description() -> LaunchDescription:
                     "max_angular_speed": LaunchConfiguration("max_angular_speed"),
                 }],
             ),
+        ]),
+        # DEMO_WORLD_GRAVITY_OFF: per-link gravity tags were not enough on
+        # WSL; the body fell between set_entity_state calls. Turn world
+        # gravity off once Gazebo is up (demo mode only).
+        TimerAction(period=8.0, actions=[
+            ExecuteProcess(cmd=["gz", "physics", "-g", "0,0,0"], output="screen"),
         ]),
     ])

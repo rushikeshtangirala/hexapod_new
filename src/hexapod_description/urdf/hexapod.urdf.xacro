@@ -148,12 +148,15 @@
     <!-- Collision and inertia stay a box: the real frame is not watertight,
          so a mesh derived inertia would be undefined, and box contact is
          irrelevant anyway because the feet touch the ground, not the body. -->
+    <!-- DEMO_NO_COLLISION: no contact in kinematic demo mode -->
+    <xacro:unless value="${demo_mode}">
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
         <box size="${body_length} ${body_width} ${body_height}"/>
       </geometry>
     </collision>
+    </xacro:unless>
 
     <xacro:inertial_box mass="${body_mass}"
                         x="${body_length}" y="${body_width}" z="${body_height}">

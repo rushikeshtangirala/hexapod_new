@@ -364,7 +364,7 @@ def within_limits(geom: LegGeometry, t1: float, t2: float, t3: float
 #
 # MUST MATCH common_properties.xacro. The duplication is real and has bitten
 # before; parsing the URDF at startup is the proper fix and is Phase 9 work.
-L1, L2, L3 = 0.0610, 0.1200, 0.1100
+L1, L2, L3 = 0.1172, 0.0911, 0.1602
 
 MOUNT_X_FRONT, MOUNT_X_MID, MOUNT_X_REAR = 0.095, 0.000, -0.095
 MOUNT_Y_FRONT, MOUNT_Y_MID, MOUNT_Y_REAR = 0.070, 0.100, 0.070

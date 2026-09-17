@@ -131,7 +131,7 @@ def generate_launch_description() -> LaunchDescription:
                         "gait output.",
         ),
         DeclareLaunchArgument(
-            "stance_radius", default_value="0.19",
+            "stance_radius", default_value="0.26",
             description="Nominal foot distance from the coxa axis, metres.",
         ),
         DeclareLaunchArgument(
