@@ -130,6 +130,8 @@ def generate_launch_description() -> LaunchDescription:
                 "fix_base": "false",
                 "gui": LaunchConfiguration("gui"),
                 "rviz": "false",
+                "enable_camera": "true",
+                "enable_camera": "true",
             }.items(),
         ),
 

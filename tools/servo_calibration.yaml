@@ -1,0 +1,123 @@
+# servo_calibration.yaml : the 18 numbers that turn a joint angle into a pulse.
+#
+# HOW TO FILL THIS IN, one joint at a time, leg OFF the ground:
+#   1. Power the servo, run the Arduino sketch, send it a fixed pulse:
+#        echo "S,1500,1500,1500,...,1500" > /dev/ttyACM0     (18 values)
+#   2. center_us : the pulse where the joint sits at its URDF ZERO pose.
+#        coxa  zero = leg pointing straight out along its mount yaw
+#        femur zero = femur horizontal
+#        tibia zero = tibia straight in line with the femur
+#      Adjust the pulse until the real part matches that pose, write it here.
+#   3. direction : +1 if increasing pulse moves the joint the way the URDF's
+#      positive rotation does, -1 if it moves the opposite way. The right-hand
+#      legs are mirrored in the assembly, so most of them end up -1. CHECK
+#      EACH ONE, do not assume.
+#   4. min_us / max_us : move the joint by hand to each mechanical end stop,
+#      note the pulses, then come IN by about 50 us. These are what stop a
+#      wrong command from stalling a servo against its own frame.
+#
+# Values below are PLACEHOLDERS: centred at 1500, symmetric travel, right legs
+# mirrored. The robot will move with them and it will not be accurate.
+
+
+# ---- LF leg --------------------------------------------------
+lf_coxa_joint:
+  center_us: 1500
+  direction: 1
+  min_us: 800
+  max_us: 2200
+lf_femur_joint:
+  center_us: 1500
+  direction: 1
+  min_us: 800
+  max_us: 2200
+lf_tibia_joint:
+  center_us: 1500
+  direction: 1
+  min_us: 800
+  max_us: 2200
+
+# ---- LM leg --------------------------------------------------
+lm_coxa_joint:
+  center_us: 1500
+  direction: 1
+  min_us: 800
+  max_us: 2200
+lm_femur_joint:
+  center_us: 1500
+  direction: 1
+  min_us: 800
+  max_us: 2200
+lm_tibia_joint:
+  center_us: 1500
+  direction: 1
+  min_us: 800
+  max_us: 2200
+
+# ---- LR leg --------------------------------------------------
+lr_coxa_joint:
+  center_us: 1500
+  direction: 1
+  min_us: 800
+  max_us: 2200
+lr_femur_joint:
+  center_us: 1500
+  direction: 1
+  min_us: 800
+  max_us: 2200
+lr_tibia_joint:
+  center_us: 1500
+  direction: 1
+  min_us: 800
+  max_us: 2200
+
+# ---- RF leg --------------------------------------------------
+rf_coxa_joint:
+  center_us: 1500
+  direction: -1
+  min_us: 800
+  max_us: 2200
+rf_femur_joint:
+  center_us: 1500
+  direction: -1
+  min_us: 800
+  max_us: 2200
+rf_tibia_joint:
+  center_us: 1500
+  direction: -1
+  min_us: 800
+  max_us: 2200
+
+# ---- RM leg --------------------------------------------------
+rm_coxa_joint:
+  center_us: 1500
+  direction: -1
+  min_us: 800
+  max_us: 2200
+rm_femur_joint:
+  center_us: 1500
+  direction: -1
+  min_us: 800
+  max_us: 2200
+rm_tibia_joint:
+  center_us: 1500
+  direction: -1
+  min_us: 800
+  max_us: 2200
+
+# ---- RR leg --------------------------------------------------
+rr_coxa_joint:
+  center_us: 1500
+  direction: -1
+  min_us: 800
+  max_us: 2200
+rr_femur_joint:
+  center_us: 1500
+  direction: -1
+  min_us: 800
+  max_us: 2200
+rr_tibia_joint:
+  center_us: 1500
+  direction: -1
+  min_us: 800
+  max_us: 2200

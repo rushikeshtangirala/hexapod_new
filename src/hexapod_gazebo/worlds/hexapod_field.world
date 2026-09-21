@@ -1,0 +1,387 @@
+<?xml version="1.0" ?>
+<!--
+  hexapod.world : Gazebo Classic world tuned for an 18 joint articulated body.
+  ==========================================================================
+  WHY A CUSTOM WORLD INSTEAD OF empty.world
+
+  The default Gazebo physics settings are tuned for a handful of bodies with
+  few contacts, typically a wheeled robot. A hexapod is a different problem:
+  25 links, 18 actuated joints, and up to 6 simultaneous ground contacts that
+  make and break every gait cycle. Left on defaults, the solver does not
+  converge each step, and the symptom is a robot that jitters, sinks, drifts
+  sideways while "standing still", or launches itself into orbit.
+
+  Every number below is a deliberate answer to one of those failure modes.
+==========================================================================  -->
+<sdf version="1.6">
+  <world name="hexapod_world">
+
+    <include><uri>model://sun</uri></include>
+
+    <!-- Ground plane. Gazebo's stock model already has very high friction
+         (mu = 100), which is what we want: the feet should be the compliant,
+         slipping element, not the floor. Modelling both as slippery makes
+         gait debugging impossible because you cannot tell which surface
+         failed. -->
+    <include><uri>model://ground_plane</uri></include>
+
+    <physics name="default_physics" default="true" type="ode">
+
+      <!-- max_step_size: the integration timestep, in seconds.
+           1 ms is the standard choice for legged robots. Larger steps make
+           contact forces impulsive and unstable; smaller steps cost real
+           time you do not have. If the robot still jitters after tuning
+           everything else, halve this to 0.0005 before touching anything
+           else. -->
+      <!-- 0.001 s = 1000 Hz. Restored from 0.002 after measuring the
+           machine: 20 cores and 6 GB free, so CPU was never the constraint.
+           The earlier reduction was a guess at fixing service timeouts whose
+           actual cause was DDS transport, not load.
+
+           THE TIMESTEP AND THE CONTACT STIFFNESS ARE ONE DECISION, NOT TWO.
+           A contact behaves as a spring of stiffness kp against the mass it
+           supports. Its natural frequency is
+
+               omega = sqrt(kp / m)
+
+           and an explicit integrator needs roughly 10 samples per period to
+           stay stable. With kp = 1e6 and about 0.57 kg per foot:
+
+               omega = sqrt(1e6 / 0.57) = 1325 rad/s = 211 Hz
+
+           At 500 Hz that is 2.4 samples per oscillation, so the contacts
+           ring. Six ringing friction cones produce a small, effectively
+           random net force, and a robot standing perfectly still slowly
+           rotates and slides across the world. It looks like a friction bug.
+           It is an aliasing bug.
+
+           Fixed at both ends: 1000 Hz here, and kp lowered to 5e4 in
+           leg_macro.xacro. -->
+      <max_step_size>0.001</max_step_size>
+
+      <!-- real_time_update_rate x max_step_size = target real time factor.
+           1000 x 0.001 = 1.0, i.e. simulate at wall clock speed. Under WSL2
+           software rendering you will likely see 0.3 to 0.6. That is fine.
+           It does NOT affect physics correctness, only how long you wait,
+           because every node uses /clock rather than wall time. -->
+      <real_time_update_rate>1000</real_time_update_rate>
+      <real_time_factor>1.0</real_time_factor>
+
+      <ode>
+        <solver>
+          <!-- "quick" is ODE's iterative projected Gauss-Seidel solver.
+               "world" is the direct solver: exact, but O(n^3) and far too
+               slow for 25 bodies. Every legged robot uses quick. -->
+          <type>quick</type>
+
+          <!-- iters: solver iterations per step. THIS IS THE SINGLE MOST
+               IMPORTANT NUMBER IN THIS FILE.
+
+               Gauss-Seidel converges by sweeping the constraint list
+               repeatedly. A long serial chain (body -> coxa -> femur ->
+               tibia -> foot) propagates force one joint per iteration, so a
+               4 link chain needs several sweeps just to transmit ground
+               reaction up to the body. With 6 such chains sharing one body,
+               the default 20 iterations leaves large residual constraint
+               error, which appears as springy, sagging legs.
+
+               100, restored. Residual constraint error from too few
+               iterations is another source of the slow drift: a chain that
+               has not converged transmits a small unbalanced force to the
+               body every step, and six of them do not cancel.
+
+               THIS IS THE FIRST DIAL TO TURN, in either direction:
+                 robot sags, drifts, or legs feel springy -> RAISE to 150
+                 real time factor below 0.1              -> LOWER to 50
+               Sagging is solver error, not a control problem. Do not chase
+               it with controller gains. -->
+          <iters>100</iters>
+
+          <!-- sor: successive over-relaxation factor. Values above 1
+               accelerate convergence but can overshoot. 1.3 is the standard
+               compromise and rarely needs changing. -->
+          <sor>1.3</sor>
+        </solver>
+
+        <constraints>
+          <!-- cfm: Constraint Force Mixing. Adds compliance to every
+               constraint. 0 means perfectly rigid joints. A tiny non zero
+               value (1e-5) can rescue a stiff system that will not converge,
+               at the cost of slightly rubbery joints. Start rigid. -->
+          <cfm>0.0</cfm>
+
+          <!-- erp: Error Reduction Parameter. The fraction of accumulated
+               joint error corrected each step. 0.2 means 20% per step, so
+               errors decay over roughly 5 steps. Raising it towards 1.0
+               makes joints stiffer but can inject energy and destabilise
+               the solver. 0.2 is the right default. -->
+          <erp>0.2</erp>
+
+          <!-- Caps the velocity the solver may use to push interpenetrating
+               bodies apart. Without a cap, a foot that spawns slightly
+               inside the floor gets ejected at enormous speed. This is the
+               classic "robot explodes the instant it spawns" cause. -->
+          <contact_max_correcting_vel>100.0</contact_max_correcting_vel>
+
+          <!-- Allowed penetration depth before corrective force is applied,
+               in metres. A small non zero layer prevents contacts from
+               chattering on and off between steps, which is what produces
+               audible buzzing feet and slow sideways drift. -->
+          <contact_surface_layer>0.001</contact_surface_layer>
+        </constraints>
+      </ode>
+
+    </physics>
+
+    <!-- gravity belongs to the WORLD, not to <physics>.
+         Placing it inside <physics> produces
+             [Err] [PhysicsEngine.cc:255] SetParam(gravity) bad any_cast
+             [Wrn] [PresetManager.cc:82] Couldn't set parameter [gravity]
+         and Gazebo then silently falls back to its default, which happens
+         to also be -9.81, so the simulation looks fine and the error is
+         easy to dismiss. It is still wrong, and it would bite immediately
+         if you ever wanted reduced gravity for testing. -->
+    <gravity>0 0 -9.81</gravity>
+
+    <!-- Camera placed to look at a robot spawned near the origin. -->
+    <gui fullscreen="0">
+      <camera name="user_camera">
+        <pose>1.2 -1.2 0.9 0 0.35 2.35</pose>
+      </camera>
+    </gui>
+
+    <!-- ====================================================================
+         GAZEBO STATE PLUGIN : the simulator's own answer about where things
+         are, independent of any sensor plugin attached to the robot.
+
+         WHY THIS IS HERE
+         The p3d plugin in hexapod.gazebo.xacro publishes /odom, and in
+         control_mode:=effort with sim_profile:=physical it publishes an
+         identity pose forever: position (0,0,0), orientation (0,0,0,1),
+         from the first sample onward, before the startup ramp and before any
+         velocity command. Meanwhile /joint_states reports correct angles and
+         the model is present in the world. So p3d is not observing a robot
+         that fell over; it is not observing at all.
+
+         Three separate test runs were scored 'ROBOT NOT IN THE WORLD' on the
+         strength of that reading. All three verdicts were statements about
+         the sensor, and the configuration has in fact never been measured.
+
+         The lesson is the one already written across tools/: when a
+         measurement disagrees with everything else you can observe, suspect
+         the measurement. The mistake was continuing to interrogate p3d
+         instead of replacing it.
+
+         WHAT THIS GIVES
+           /model_states     pose and twist of every model, at update_rate
+           /link_states      same per link
+           /get_entity_state, /set_entity_state services
+
+         /model_states is ground truth straight from the physics engine, with
+         no plugin attached to the robot that can fail independently of it.
+         measure_walk.py falls back to it whenever /odom is unusable.
+
+         Cost: one message per update containing every model. With two models
+         that is negligible. Do not raise update_rate; 50 Hz is already twice
+         what any measurement here needs.
+    ==================================================================== -->
+    <!-- ====================================================================
+         DISTANCE MARKERS, REMOVED.
+
+         Ten orange and blue posts used to stand 0.9 m either side of the
+         walking line at half metre intervals. Their job was to make body
+         TRANSLATION visible: on a featureless grey plane a walking robot is
+         genuinely hard to tell from a robot cycling its legs on the spot,
+         which is the exact ambiguity this project spent weeks on.
+
+         They are gone because that job is now done better by two things that
+         did not exist when they were added. /odom reports body position as a
+         number, and the ground plane's own grid gives scale in the video. A
+         measurement beats a visual cue.
+
+         There is also a perception reason not to miss them. Once the camera
+         existed, ten saturated posts sat permanently in frame as colour
+         detector clutter that served no purpose, since the red decoy already
+         tests hue discrimination from the middle of the scene where it
+         actually matters.
+
+         If a future demo video needs scale cues again, they were visual only
+         and static, 0.05 m square by 0.3 m tall, and the history has them.
+    ==================================================================== -->
+
+    <!-- ==================================================================
+         CROP ROW.  Targets for checkpoints 8 and 9.
+
+         GREEN STEMS, at known ground truth positions so that a detection
+         can be checked against a number rather than against an impression:
+
+             stem_a   1.00 m ahead, centred
+             stem_b   1.80 m ahead, 0.35 m left
+             stem_c   2.60 m ahead, 0.30 m right
+
+         Each is 0.30 m tall and 0.024 m across. Offsetting b and c means the
+         robot must actually steer toward them; three stems in a straight
+         line would let a broken controller that only ever walks forward look
+         like it was working.
+
+         THE RED DECOY IS NOT DECORATION. A colour detector that reports the
+         largest bright blob will "work" perfectly in a world containing only
+         one coloured object, and fail the moment anything else is present.
+         stem_decoy is the same size and shape as a real stem and sits
+         between a and b, so the only thing separating them is hue. If the
+         detector locks onto it, the threshold is wrong, and you find that
+         out here instead of during the demonstration. The existing orange
+         and blue distance markers serve the same purpose at the edges of
+         frame.
+
+         VISUAL ONLY, NO COLLISION, AND STATIC. Contact is the expensive part
+         of a physics step, and nothing here needs to be touched: the robot
+         stops at a standoff distance and sprays. Giving these collision
+         geometry would add six more contact candidates per step and let a
+         mistimed approach knock the targets over mid demonstration.
+    ================================================================== -->
+    <model name="crop_row">
+      <static>true</static>
+      <link name="stems">
+
+        <visual name="stem_a">
+          <pose>1.00 0.00 0.15 0 0 0</pose>
+          <geometry><cylinder><radius>0.012</radius><length>0.30</length></cylinder></geometry>
+          <material>
+            <ambient>0.10 0.55 0.15 1</ambient>
+            <diffuse>0.15 0.75 0.20 1</diffuse>
+          </material>
+        </visual>
+
+        <visual name="stem_b">
+          <pose>1.80 0.35 0.15 0 0 0</pose>
+          <geometry><cylinder><radius>0.012</radius><length>0.30</length></cylinder></geometry>
+          <material>
+            <ambient>0.10 0.55 0.15 1</ambient>
+            <diffuse>0.15 0.75 0.20 1</diffuse>
+          </material>
+        </visual>
+
+        <visual name="stem_c">
+          <pose>2.60 -0.30 0.15 0 0 0</pose>
+          <geometry><cylinder><radius>0.012</radius><length>0.30</length></cylinder></geometry>
+          <material>
+            <ambient>0.10 0.55 0.15 1</ambient>
+            <diffuse>0.15 0.75 0.20 1</diffuse>
+          </material>
+        </visual>
+
+        <visual name="stem_decoy">
+          <pose>1.40 -0.45 0.15 0 0 0</pose>
+          <geometry><cylinder><radius>0.012</radius><length>0.30</length></cylinder></geometry>
+          <material>
+            <ambient>0.55 0.10 0.10 1</ambient>
+            <diffuse>0.80 0.15 0.15 1</diffuse>
+          </material>
+        </visual>
+
+      </link>
+    </model>
+
+    <plugin name="gazebo_ros_state" filename="libgazebo_ros_state.so">
+      <ros>
+        <namespace>/</namespace>
+      </ros>
+      <update_rate>50.0</update_rate>
+    </plugin>
+
+  
+    <!-- ==================================================================
+         FIELD BOUNDARY AND LANDMARKS.  Added for checkpoint 7 (SLAM).
+
+         WHY THIS WORLD EXISTS AT ALL
+         hexapod.world is a bare ground plane with VISUAL-ONLY stems. A lidar
+         ray casts against COLLISION geometry, so in that world every beam
+         runs to its 12 m maximum and returns nothing: there is literally
+         nothing to map. Scan matching then has no features to align and
+         slam_toolbox produces an empty map, which looks like a broken SLAM
+         setup and is actually a missing environment.
+
+         So this world adds what a real field has: a boundary, and structure
+         inside it.
+
+         WHY THE SHAPE IS ASYMMETRIC
+         A perfectly rectangular empty room is the classic failure case for
+         scan matching: every pose along the long axis looks the same, so the
+         estimate slides. The two blocks and the off-centre pillar break that
+         symmetry, which is the difference between a map that closes and a
+         map that smears.
+
+         Geometry: a 7.0 x 6.0 m plot centred at x = 1.5, so the robot starts
+         at the origin, well inside it, and the three stems at x = 1.0, 1.8
+         and 2.6 sit in open ground.
+    ================================================================== -->
+    <model name="field">
+      <static>true</static>
+
+      <!-- North wall, y = +3 -->
+      <link name="wall_n">
+        <pose>1.5 3.0 0.25 0 0 0</pose>
+        <collision name="c"><geometry><box><size>7.0 0.10 0.50</size></box></geometry></collision>
+        <visual name="v"><geometry><box><size>7.0 0.10 0.50</size></box></geometry>
+          <material><ambient>0.35 0.28 0.20 1</ambient><diffuse>0.50 0.40 0.28 1</diffuse></material>
+        </visual>
+      </link>
+
+      <!-- South wall, y = -3 -->
+      <link name="wall_s">
+        <pose>1.5 -3.0 0.25 0 0 0</pose>
+        <collision name="c"><geometry><box><size>7.0 0.10 0.50</size></box></geometry></collision>
+        <visual name="v"><geometry><box><size>7.0 0.10 0.50</size></box></geometry>
+          <material><ambient>0.35 0.28 0.20 1</ambient><diffuse>0.50 0.40 0.28 1</diffuse></material>
+        </visual>
+      </link>
+
+      <!-- West wall, behind the robot -->
+      <link name="wall_w">
+        <pose>-2.0 0.0 0.25 0 0 1.5708</pose>
+        <collision name="c"><geometry><box><size>6.0 0.10 0.50</size></box></geometry></collision>
+        <visual name="v"><geometry><box><size>6.0 0.10 0.50</size></box></geometry>
+          <material><ambient>0.35 0.28 0.20 1</ambient><diffuse>0.50 0.40 0.28 1</diffuse></material>
+        </visual>
+      </link>
+
+      <!-- East wall, beyond the last stem -->
+      <link name="wall_e">
+        <pose>5.0 0.0 0.25 0 0 1.5708</pose>
+        <collision name="c"><geometry><box><size>6.0 0.10 0.50</size></box></geometry></collision>
+        <visual name="v"><geometry><box><size>6.0 0.10 0.50</size></box></geometry>
+          <material><ambient>0.35 0.28 0.20 1</ambient><diffuse>0.50 0.40 0.28 1</diffuse></material>
+        </visual>
+      </link>
+
+      <!-- Two crop crates and a pillar: the features that make successive
+           scans distinguishable. Kept clear of the stem row and of the
+           robot's path between the stems. -->
+      <link name="crate_a">
+        <pose>3.2 1.6 0.15 0 0 0.4</pose>
+        <collision name="c"><geometry><box><size>0.60 0.40 0.30</size></box></geometry></collision>
+        <visual name="v"><geometry><box><size>0.60 0.40 0.30</size></box></geometry>
+          <material><ambient>0.30 0.25 0.22 1</ambient><diffuse>0.45 0.38 0.32 1</diffuse></material>
+        </visual>
+      </link>
+
+      <link name="crate_b">
+        <pose>0.2 -1.9 0.20 0 0 0</pose>
+        <collision name="c"><geometry><box><size>0.50 0.90 0.40</size></box></geometry></collision>
+        <visual name="v"><geometry><box><size>0.50 0.90 0.40</size></box></geometry>
+          <material><ambient>0.30 0.25 0.22 1</ambient><diffuse>0.45 0.38 0.32 1</diffuse></material>
+        </visual>
+      </link>
+
+      <link name="pillar">
+        <pose>4.1 -1.2 0.30 0 0 0</pose>
+        <collision name="c"><geometry><cylinder><radius>0.09</radius><length>0.60</length></cylinder></geometry></collision>
+        <visual name="v"><geometry><cylinder><radius>0.09</radius><length>0.60</length></cylinder></geometry>
+          <material><ambient>0.28 0.28 0.30 1</ambient><diffuse>0.42 0.42 0.46 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+</world>
+</sdf>

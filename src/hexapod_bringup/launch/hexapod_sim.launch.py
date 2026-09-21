@@ -72,7 +72,7 @@ def generate_launch_description() -> LaunchDescription:
     gz_share = FindPackageShare("hexapod_gazebo")
 
     model_path = PathJoinSubstitution([desc_share, "urdf", "hexapod.urdf.xacro"])
-    world_path = PathJoinSubstitution([gz_share, "worlds", "hexapod.world"])
+    world_path = PathJoinSubstitution([gz_share, "worlds", LaunchConfiguration("world_file")])
     rviz_config = PathJoinSubstitution([desc_share, "rviz", "hexapod.rviz"])
 
     # ------------------------------------------------------------------
@@ -457,6 +457,8 @@ def generate_launch_description() -> LaunchDescription:
         # ------------------------------------------------------------------
         DeclareLaunchArgument("enable_imu", default_value="true",
                               description="Body IMU, publishes /imu/data."),
+        DeclareLaunchArgument("world_file", default_value="hexapod.world",
+                              description="World file in hexapod_gazebo/worlds."),
         DeclareLaunchArgument("enable_camera", default_value="false",
                               description="Forward camera, publishes "
                                           "/camera/image_raw. Needed for "

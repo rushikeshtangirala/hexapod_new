@@ -24,6 +24,8 @@ setup(
     entry_points={
         "console_scripts": [
             "stem_detector = hexapod_vision.stem_detector:main",
+            "stem_mission = hexapod_vision.stem_mission:main",
+            "stem_mission = hexapod_vision.stem_mission:main",
         ],
     },
 )
