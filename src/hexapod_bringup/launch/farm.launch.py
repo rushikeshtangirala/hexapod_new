@@ -164,26 +164,57 @@ def generate_launch_description() -> LaunchDescription:
                     "max_stems": 4,              # four weeds in this field
                     # THE COVERAGE ROUTE.
                     #
-                    # A lane straight down the middle of the field, between
-                    # the two crop rows at y = +/-0.62, from just ahead of the
-                    # spawn point to the far end. The four weeds sit at
-                    # x = 1.05, 1.95, 2.85, 3.75 with |y| <= 0.1, so a robot
-                    # driving this lane passes every one of them inside the
-                    # 0.6 to 3.0 m band the camera can resolve.
+                    # A lane down the field OFFSET to one side of the weeds,
+                    # which all sit at |y| <= 0.14.
                     #
-                    # y = 0 rather than an offset lane: it leaves 0.62 m to
-                    # the trunks on either side, which is the widest berth
-                    # available and keeps the lidar safety stop out of the
-                    # picture except for real obstacles.
+                    # y = 0.51 is not a taste decision, it is the midpoint of
+                    # the only interval that works. With the rows at +/-1.16
+                    # the innermost crop foliage is at |y| = 0.93, so the
+                    # robot's centre must stay inside |y| <= 0.676 to keep its
+                    # feet clear of the crop; and outside |y| >= 0.344 to keep
+                    # them clear of a weed. 0.51 is the middle, 0.166 either
+                    # way. tools/verify_vision.py re-derives this from the
+                    # world file and fails if an edit closes the gap.
+                    #
+                    # A centred lane, which is what this was first, makes the
+                    # robot walk straight over every weed it has just sprayed.
+                    # No controller can fix that: the gap simply was not there
+                    # until the rows were widened.
                     "patrol_waypoints": [
-                        0.80, 0.0,
-                        1.60, 0.0,
-                        2.40, 0.0,
-                        3.20, 0.0,
-                        4.00, 0.0,
+                        # out along the near shoulder ...
+                        0.80, 0.51,
+                        1.60, 0.51,
+                        2.40, 0.51,
+                        3.20, 0.51,
+                        4.50, 0.51,
+                        # ... turn clear of the last weed, which sits at
+                        # x = 3.75. Turning at 4.20 cut the corner and put a
+                        # foot 0.29 m from it; 4.50 keeps 0.36 m.
+                        4.50, -0.51,
+                        # ... and back along the far shoulder. The return leg
+                        # is not padding: from one side a weed on the far side
+                        # of the row leaves the 60 degree field of view before
+                        # the robot draws level with it, so a single pass
+                        # treats about half of them. Two passes, opposite
+                        # shoulders, is what a real machine does and it is
+                        # what makes the coverage complete.
+                        3.20, -0.51,
+                        2.40, -0.51,
+                        1.60, -0.51,
+                        0.80, -0.51,
                     ],
                     "waypoint_tol": 0.25,
-                    "standoff": 0.30,
+                    # The side nozzle's throw. The robot stays on the lane and
+                    # fires as it draws level, so this has to cover the lane
+                    # offset plus the furthest a weed sits off centre:
+                    # 0.51 + 0.14 = 0.65. 0.70 leaves a little.
+                    "spray_reach": 0.70,
+                    # 0.45, not 0.30. The robot is 0.508 m across the feet,
+                    # so stopping 0.30 m from a weed puts its feet 0.046 m
+                    # from the stem: it straddles the plant it is treating.
+                    # 0.339 m is the geometric minimum (half width 0.254 plus
+                    # the weed's 0.085 radius); 0.45 leaves 0.111 m.
+                    "standoff": 0.45,
                     "spray_time": 3.0,
                     # Crop trunks are 0.45 m off the robot's path and do carry
                     # collision, so the arc is kept narrow enough that walking

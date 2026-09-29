@@ -272,7 +272,10 @@ def _drive(m, stems, x=0.0, y=0.0, yaw=0.0, t_max=900.0, dt=0.1, seed=7):
     """
     random.seed(seed)
     t = 0.0
+    closest = {s: 9.9 for s in stems}
     while t < t_max and m.state != "DONE":
+        for s in stems:
+            closest[s] = min(closest[s], math.dist((x, y), s))
         best = None
         for s in stems:
             bx = (s[0] - x) * math.cos(yaw) + (s[1] - y) * math.sin(yaw)
@@ -296,7 +299,7 @@ def _drive(m, stems, x=0.0, y=0.0, yaw=0.0, t_max=900.0, dt=0.1, seed=7):
         x += vx * math.cos(yaw) * dt
         y += vx * math.sin(yaw) * dt
         t += dt
-    return m.sprayed, t, x, y
+    return m.sprayed, t, x, y, closest
 
 
 def test_patrol_covers_the_route() -> None:
@@ -310,13 +313,13 @@ def test_patrol_covers_the_route() -> None:
 
     m0 = MissionLogic()
     check(m0.state == "SEARCH", "with no waypoints the old behaviour is kept")
-    _, _, x0, _ = _drive(m0, [], t_max=400.0)
+    _, _, x0, _, _ = _drive(m0, [], t_max=400.0)
     check(abs(x0) < 0.05, "and it does not travel: it turns on the spot",
           f"ended at x = {x0:.3f} m")
 
     m = MissionLogic(waypoints=route)
     check(m.state == "PATROL", "with waypoints it starts on the route")
-    _, t, x, y = _drive(m, [], t_max=900.0)
+    _, t, x, y, _ = _drive(m, [], t_max=900.0)
     check(m.state == "DONE", "reaches the end of the route")
     check(x > 3.7, "and actually crosses the field",
           f"ended at x = {x:.2f} m, y = {y:.2f} m after {t:.0f} s")
@@ -327,11 +330,14 @@ def test_patrol_covers_the_route() -> None:
 def test_patrol_sprays_the_whole_field() -> None:
     """The real mission: four weeds spread along the lane, as in the world."""
     print("\n10. Patrol finds and sprays every weed in the field")
-    route = [(0.8, 0.0), (1.6, 0.0), (2.4, 0.0), (3.2, 0.0), (4.0, 0.0)]
+    # the offset lane and the geometric standoff, exactly as farm.launch.py
+    # sets them. See the comment there for where 0.45 comes from.
+    route = [(0.8,0.51),(1.6,0.51),(2.4,0.51),(3.2,0.51),(4.50,0.51),(4.50,-0.51),(3.2,-0.51),(2.4,-0.51),(1.6,-0.51),(0.8,-0.51)]
     weeds = [(1.05, 0.03), (1.95, -0.10), (2.85, 0.09), (3.75, -0.05)]
 
-    m = MissionLogic(max_stems=4, waypoints=route)
-    sprayed, t, x, _ = _drive(m, weeds, t_max=1800.0)
+    m = MissionLogic(max_stems=4, standoff=0.45, spray_reach=0.70,
+                     waypoints=route)
+    sprayed, t, x, _, closest = _drive(m, weeds, t_max=1800.0)
 
     check(len(sprayed) == 4, "all four weeds sprayed",
           f"sprayed {len(sprayed)} of 4 in {t:.0f} s")
@@ -340,7 +346,18 @@ def test_patrol_sprays_the_whole_field() -> None:
         check(near < 0.12, f"weed at {truth} treated within 12 cm",
               f"nearest spray {near*100:.1f} cm away")
     check(m.state == "DONE", "mission ends cleanly")
-    print(f"  finished at t={t:.0f}s, x={x:.2f} m, state {m.state}")
+
+    # THE TRAMPLING GATE.
+    # The body is 0.508 m across the feet and a weed is 0.17 m across, so the
+    # centre must never come within 0.254 + 0.085 = 0.339 m of a stem. A run
+    # that sprays everything while walking over the plants is not a pass.
+    CLEAR = 0.339
+    worst = min(closest.values())
+    for w, d in sorted(closest.items()):
+        check(d >= CLEAR, f"never trampled the weed at {w}",
+              f"closest approach {d:.3f} m, needs {CLEAR:.3f} m")
+    print(f"  finished at t={t:.0f}s, x={x:.2f} m, state {m.state}, "
+          f"closest approach to any weed {worst:.3f} m")
 
 
 def test_patrol_resumes_after_a_spray() -> None:

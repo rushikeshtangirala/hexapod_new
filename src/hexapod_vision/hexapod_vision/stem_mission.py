@@ -83,7 +83,7 @@ class MissionLogic:
                  same_stem_radius=0.25, confirm_hits=3, spray_time=3.0,
                  max_stems=3, approach_timeout=180.0,
                  safety_distance=0.35, blocked_timeout=15.0,
-                 waypoints=None, waypoint_tol=0.25):
+                 waypoints=None, waypoint_tol=0.25, spray_reach=None):
         self.max_lin = max_lin
         self.max_ang = max_ang
         self.standoff = standoff
@@ -110,6 +110,26 @@ class MissionLogic:
         self.waypoints = [tuple(w) for w in (waypoints or [])]
         self.waypoint_tol = waypoint_tol
         self.wp_i = 0
+
+        # TREATING FROM THE LANE.
+        #
+        # The obvious behaviour, driving at each weed until you are standoff
+        # metres from it, is wrong in a row crop and the trace shows why: from
+        # the lane the robot locked a weed 2.2 m away, turned, drove straight
+        # at it across the bed, and walked over a NEARER weed on the way --
+        # which it then never treated, because it was busy. Chasing also
+        # leaves the robot somewhere arbitrary afterwards, so rejoining the
+        # route sends it backwards.
+        #
+        # A real spot sprayer does not chase. It drives the lane and fires a
+        # side nozzle as it draws level. That is one straight line per leg,
+        # every clearance known in advance, and no plant ever underfoot.
+        #
+        # spray_reach is how far that nozzle throws. Set it and the robot
+        # treats in passing; leave it None and the old drive-at-it behaviour
+        # is unchanged, which is what the no-route tests still exercise.
+        self.spray_reach = spray_reach
+        self.treat_from_lane = bool(self.waypoints) and spray_reach is not None
 
         self.state = "PATROL" if self.waypoints else "SEARCH"
         self.sprayed: list[tuple[float, float]] = []
@@ -166,6 +186,27 @@ class MissionLogic:
         else:
             self._start_search(now, msg)
 
+    def _rejoin_lane(self, x: float, y: float) -> None:
+        """
+        Put a waypoint straight out to the side before carrying on.
+
+        After a spray the robot is standing off the lane, pointing at the
+        plant it has just treated. Driving straight at the next waypoint from
+        there cuts a diagonal that passes within about 0.25 m of that plant,
+        which is inside the 0.339 m the body needs: it sprays the weed and
+        then walks over it.
+
+        Rejoining the lane first, at the robot's CURRENT x, moves it directly
+        away from the plant and turns the rest of the leg into a straight run
+        along the lane, where the clearance was worked out in the first place.
+        One inserted waypoint, and the trampling stops.
+        """
+        if not self.waypoints or self.wp_i >= len(self.waypoints):
+            return
+        lane_y = self.waypoints[self.wp_i][1]
+        if abs(y - lane_y) > self.waypoint_tol:
+            self.waypoints.insert(self.wp_i, (x, lane_y))
+
     def _drive_to(self, goal, x, y, yaw):
         """
         Velocity that walks the body towards a world point.
@@ -188,7 +229,18 @@ class MissionLogic:
         if self._is_sprayed(p):
             return                              # reason 1 in the docstring
 
-        if self.state == "APPROACH" and self.target is not None:
+        # ONE TARGET AT A TIME.
+        #
+        # This used to apply only while APPROACHing. Treating from the lane
+        # broke that: a weed 2 m up the row would come into view, clear the
+        # confirmation count, and REPLACE the target the robot was about to
+        # draw level with. The trace showed it locking the third weed while
+        # still short of the second, then the fourth while short of the third
+        # -- two sprays for four weeds, and no error anywhere.
+        #
+        # So a target, once locked, is only refined by detections of ITSELF.
+        # Everything else waits.
+        if self.target is not None:
             if math.dist(p, self.target) < self.same_r:
                 # refine: low-pass so one noisy frame cannot jerk the target
                 a = 0.3
@@ -203,8 +255,15 @@ class MissionLogic:
                 self.candidate, self.hits = p, 1
             if self.hits >= self.confirm_hits:
                 self.target = p
-                self._set("APPROACH", now,
-                          f"target locked at world ({p[0]:.2f}, {p[1]:.2f})")
+                if self.treat_from_lane:
+                    self.log.append(
+                        f"[{now:7.1f}s] PATROL   weed at "
+                        f"({p[0]:.2f}, {p[1]:.2f}) locked, treating in passing")
+                    self.candidate = None
+                    self.hits = 0
+                else:
+                    self._set("APPROACH", now,
+                              f"target locked at world ({p[0]:.2f}, {p[1]:.2f})")
 
     # -- input: closest range in the forward arc, metres ---------------------
     def set_obstacle(self, distance: float, now: float) -> None:
@@ -229,6 +288,33 @@ class MissionLogic:
                 return 0.0, 0.0, False
             goal = self.waypoints[self.wp_i]
             vx, wz, dist, _ = self._drive_to(goal, x, y, yaw)
+
+            # Treat in passing: fire when the nozzle can reach, and give up on
+            # a weed the robot has already driven past rather than turning
+            # back for it. Coverage is the route's job; if a weed is missed
+            # the next pass gets it, which is exactly how the real machines
+            # behave.
+            if self.treat_from_lane and self.target is not None:
+                td = math.hypot(self.target[0] - x, self.target[1] - y)
+                if td <= self.spray_reach:
+                    self._set("SPRAY", now,
+                              f"level with the weed, {td:.2f} m to the side")
+                    return 0.0, 0.0, True
+                ahead = ((self.target[0] - x) * math.cos(yaw)
+                         + (self.target[1] - y) * math.sin(yaw))
+                if ahead < -0.20:
+                    self.log.append(
+                        f"[{now:7.1f}s] PATROL   weed at "
+                        f"({self.target[0]:.2f}, {self.target[1]:.2f}) passed "
+                        f"out of reach, leaving it")
+                    # NOT added to self.sprayed: it has not been treated,
+                    # and recording it here would both inflate the count
+                    # towards max_stems and stop the return leg from ever
+                    # picking it up. Dropping the lock is enough; a weed
+                    # behind the robot is out of the camera's view anyway.
+                    self.target = None
+                    self.candidate = None
+                    self.hits = 0
             if dist <= self.waypoint_tol:
                 self.wp_i += 1
                 if self.wp_i >= len(self.waypoints):
@@ -278,6 +364,7 @@ class MissionLogic:
                 return 0.0, 0.0, True
             if now - self.t_state > self.approach_timeout:
                 self.sprayed.append(self.target)     # skip it, don't loop
+                self._rejoin_lane(x, y)
                 self._resume(now, "approach timed out, skipping stem")
                 return 0.0, 0.0, False
             wz = max(-self.max_ang, min(self.max_ang, 1.5 * herr))
@@ -293,6 +380,7 @@ class MissionLogic:
                 vx = 0.0
                 if now - self.blocked_since > self.blocked_timeout:
                     self.sprayed.append(self.target)   # unreachable, skip it
+                    self._rejoin_lane(x, y)
                     self._resume(
                         now, f"blocked for {self.blocked_timeout:.0f}s, "
                              f"abandoning this stem")
@@ -306,6 +394,7 @@ class MissionLogic:
                 if n >= self.max_stems:
                     self._set("DONE", now, f"sprayed {n} stems, mission complete")
                     return 0.0, 0.0, False
+                self._rejoin_lane(x, y)
                 self._resume(now, f"sprayed stem {n}, back to the route")
                 return 0.0, 0.0, False
             return 0.0, 0.0, True
@@ -409,6 +498,9 @@ def main() -> None:
                     "patrol_waypoints",
                     rclpy.Parameter.Type.DOUBLE_ARRAY).value),
                 waypoint_tol=d("waypoint_tol", 0.25).value,
+                # How far the nozzle throws sideways. 0.0 disables treating
+                # in passing and restores the drive-at-the-weed behaviour.
+                spray_reach=(d("spray_reach", 0.0).value or None),
             )
             # Half-angle of the arc the safety stop watches, each side of
             # straight ahead. Wide enough to cover the body, narrow enough
