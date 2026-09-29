@@ -144,7 +144,7 @@ def generate_launch_description() -> LaunchDescription:
                 name="stem_detector", output="screen",
                 parameters=[{
                     "use_sim_time": True,
-                    "h_min": 24, "h_max": 44,    # weed 34; trunk 14, crop 62
+                    "h_min": 27, "h_max": 44,    # weed 34; trunk 14, crop 62
                     "s_min": 120,                # rejects washed-out soil
                     "v_min": 150,                # crop <= 133, weed 242
                     "min_area_px": 40.0,

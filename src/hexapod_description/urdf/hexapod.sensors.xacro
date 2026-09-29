@@ -72,7 +72,7 @@
        front face is at +body_length/2 and the top face at +body_height/2. -->
   <xacro:property name="cam_x"   value="${body_length/2}"/>
   <xacro:property name="cam_z"   value="0.0"/>
-  <xacro:property name="cam_pitch" value="${25.0 * pi / 180.0}"/>
+  <xacro:property name="cam_pitch" value="${20.0 * pi / 180.0}"/>
   <xacro:property name="lidar_z" value="${body_height/2 + 0.030}"/>
 
   <material name="sensor_black">

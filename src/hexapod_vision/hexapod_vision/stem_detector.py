@@ -153,7 +153,7 @@ class StemDetector(Node):
         # scales range linearly, so the robot still steers correctly and
         # simply stops at the wrong distance.
         # ------------------------------------------------------------------
-        self.declare_parameter("camera_pitch", 25.0 * math.pi / 180.0)
+        self.declare_parameter("camera_pitch", 20.0 * math.pi / 180.0)
         # 0.132 m, and the same number in both configurations, which is a
         # useful coincidence rather than a fudge. Anchored, it is
         # fix_base_height. Standing on its own feet, it is the stance depth
