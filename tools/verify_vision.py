@@ -79,6 +79,39 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FAILED = 0
 WARNED = 0
 
+# material ambient by diffuse colour, filled in while parsing the world
+AMBIENTS: dict = {}
+
+# HOW BRIGHT A SURFACE ACTUALLY COMES OUT
+#
+# The first version of this tool compared the detector's window against raw
+# <diffuse> values. That is not what the camera sees. Gazebo renders roughly
+#
+#     pixel = material_ambient * scene_ambient + material_diffuse * k
+#
+# where k folds in the sun's intensity and the angle the surface makes to it.
+# The scene ambient here is 0.55, which is bright, and k varies over the run
+# as the robot moves around a plant.
+#
+# That mattered. The decoy's foliage had hue 37.3, dead centre of the weed
+# window, and was excluded ONLY by the value floor: 133 against a floor of
+# 150 in raw diffuse terms. Add the ambient and it renders at 165 and the
+# robot sprays the plant it is supposed to ignore. The margin was never real.
+#
+# So every colour verdict is now taken across a range of k, and a material
+# whose verdict CHANGES over that range is a failure rather than a pass. Hue
+# survives lighting; a brightness threshold does not, and anything relying on
+# one is a bug waiting for a sunny day.
+SCENE_AMBIENT = 0.55
+K_RANGE = (0.6, 0.8, 1.0, 1.2, 1.4)
+
+
+def rendered_hsv(rgb, k):
+    amb = AMBIENTS.get(rgb, (0.0, 0.0, 0.0))
+    c = tuple(min(1.0, amb[i] * SCENE_AMBIENT + rgb[i] * k) for i in range(3))
+    h, s, v = colorsys.rgb_to_hsv(*c)
+    return h * 179.0, s * 255.0, v * 255.0
+
 SEARCH_LO, SEARCH_HI = 0.6, 3.0          # the band the mission searches in
 RANGES = [0.30, 0.60, 1.00, 1.50, 2.00, 3.00, 4.00]
 
@@ -177,6 +210,10 @@ def parse_world(path: str):
             if dif is None or not dif.text:
                 continue
             rgb = tuple(round(float(x), 4) for x in dif.text.split()[:3])
+            amb_el = vis.find("./material/ambient")
+            amb = tuple(round(float(x), 4) for x in amb_el.text.split()[:3]) \
+                if amb_el is not None and amb_el.text else (0.0, 0.0, 0.0)
+            AMBIENTS[rgb] = amb
             vname = vis.get("name", "?")
             if mname == "weeds":
                 cyl = vis.find("./geometry/cylinder")
@@ -388,20 +425,32 @@ def main() -> int:
     # ---------------------------------------------------------------- 1. colour
     print("\n1. COLOUR: the weeds pass, the decoy and the field do not")
 
-    def admits(rgb):
-        H, S, V = rgb_to_ocv_hsv(*rgb)
+    def admits_at(rgb, k):
+        H, S, V = rendered_hsv(rgb, k)
         return (p["h_min"] <= H <= p["h_max"] and S >= p["s_min"]
                 and V >= p["v_min"]), (H, S, V)
+
+    def admits(rgb):
+        """Verdict across the whole lighting range, plus a stability flag."""
+        verdicts = [admits_at(rgb, k) for k in K_RANGE]
+        oks = [v[0] for v in verdicts]
+        mid = verdicts[len(verdicts) // 2][1]
+        return all(oks), mid, (any(oks) != all(oks))
 
     tcols = {}
     for v in targets:
         tcols.setdefault(v["rgb"], []).append(v["name"])
     n_admit = 0
     for rgb, names in sorted(tcols.items()):
-        ok, (H, S, V) = admits(rgb)
+        ok, (H, S, V), unstable = admits(rgb)
         n_admit += len(names) if ok else 0
-        if ok:
-            check(True, f"weed material {rgb} admitted ({len(names)} surfaces)",
+        if unstable:
+            check(False, f"weed material {rgb} verdict DEPENDS ON LIGHTING",
+                  f"H {H:.1f} S {S:.0f} V {V:.0f}: admitted at some light levels "
+                  f"and not others. Discriminate on hue, not brightness.")
+        elif ok:
+            check(True, f"weed material {rgb} admitted at every light level "
+                        f"({len(names)} surfaces)",
                   f"H {H:.1f}  S {S:.0f}  V {V:.0f}")
         else:
             warn(f"weed material {rgb} NOT admitted ({len(names)} surfaces)",
@@ -412,17 +461,21 @@ def main() -> int:
     for v in decoy:
         dcols.setdefault(v["rgb"], []).append(v["name"])
     for rgb, names in sorted(dcols.items()):
-        ok, (H, S, V) = admits(rgb)
-        check(not ok, f"decoy material {rgb} rejected ({len(names)} surfaces)",
-              f"H {H:.1f}  S {S:.0f}  V {V:.0f}")
+        ok, (H, S, V), unstable = admits(rgb)
+        check(not ok and not unstable,
+              f"decoy material {rgb} rejected at every light level "
+              f"({len(names)} surfaces)",
+              f"H {H:.1f}  S {S:.0f}  V {V:.0f}"
+              + ("   <-- rejected only at some light levels" if unstable else ""))
 
-    bad = [(rgb, n) for rgb, n in others.items() if admits(rgb)[0]]
+    bad = [(rgb, n) for rgb, n in others.items()
+           if admits(rgb)[0] or admits(rgb)[2]]
     check(not bad, f"all {len(others)} non-weed materials in the field rejected",
           "" if not bad else f"{bad[0][0]} on e.g. {bad[0][1][0]}")
 
     worst = None
     for rgb in others:
-        H, S, V = rgb_to_ocv_hsv(*rgb)
+        H, S, V = rendered_hsv(rgb, 1.0)
         if S >= p["s_min"] and V >= p["v_min"]:
             d = min(abs(H - p["h_min"]), abs(H - p["h_max"]))
             if worst is None or d < worst[0]:

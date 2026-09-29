@@ -3249,8 +3249,8 @@
           <pose>2.4000 -0.0200 0.150 0 0 0</pose>
           <geometry><cylinder><radius>0.0100</radius><length>0.3000</length></cylinder></geometry>
           <material>
-            <ambient>0.189 0.234 0.054 1.0</ambient>
-            <diffuse>0.420 0.520 0.120 1.0</diffuse>
+            <ambient>0.063 0.207 0.076 1.0</ambient>
+            <diffuse>0.140 0.460 0.170 1.0</diffuse>
             <specular>0.06 0.06 0.06 1</specular>
           </material>
         </visual>
@@ -3258,8 +3258,8 @@
           <pose>2.4170 0.0190 0.020 0 1.30 1.163</pose>
           <geometry><cylinder><radius>0.0450</radius><length>0.0060</length></cylinder></geometry>
           <material>
-            <ambient>0.189 0.234 0.054 1.0</ambient>
-            <diffuse>0.420 0.520 0.120 1.0</diffuse>
+            <ambient>0.063 0.207 0.076 1.0</ambient>
+            <diffuse>0.140 0.460 0.170 1.0</diffuse>
             <specular>0.06 0.06 0.06 1</specular>
           </material>
         </visual>
@@ -3267,8 +3267,8 @@
           <pose>2.3750 0.0140 0.020 0 1.30 2.210</pose>
           <geometry><cylinder><radius>0.0450</radius><length>0.0060</length></cylinder></geometry>
           <material>
-            <ambient>0.189 0.234 0.054 1.0</ambient>
-            <diffuse>0.420 0.520 0.120 1.0</diffuse>
+            <ambient>0.063 0.207 0.076 1.0</ambient>
+            <diffuse>0.140 0.460 0.170 1.0</diffuse>
             <specular>0.06 0.06 0.06 1</specular>
           </material>
         </visual>
@@ -3276,8 +3276,8 @@
           <pose>2.3580 -0.0250 0.020 0 1.30 3.257</pose>
           <geometry><cylinder><radius>0.0450</radius><length>0.0060</length></cylinder></geometry>
           <material>
-            <ambient>0.189 0.234 0.054 1.0</ambient>
-            <diffuse>0.420 0.520 0.120 1.0</diffuse>
+            <ambient>0.063 0.207 0.076 1.0</ambient>
+            <diffuse>0.140 0.460 0.170 1.0</diffuse>
             <specular>0.06 0.06 0.06 1</specular>
           </material>
         </visual>
@@ -3285,8 +3285,8 @@
           <pose>2.3830 -0.0590 0.020 0 1.30 4.304</pose>
           <geometry><cylinder><radius>0.0450</radius><length>0.0060</length></cylinder></geometry>
           <material>
-            <ambient>0.189 0.234 0.054 1.0</ambient>
-            <diffuse>0.420 0.520 0.120 1.0</diffuse>
+            <ambient>0.063 0.207 0.076 1.0</ambient>
+            <diffuse>0.140 0.460 0.170 1.0</diffuse>
             <specular>0.06 0.06 0.06 1</specular>
           </material>
         </visual>
@@ -3294,8 +3294,8 @@
           <pose>2.4250 -0.0540 0.020 0 1.30 5.351</pose>
           <geometry><cylinder><radius>0.0450</radius><length>0.0060</length></cylinder></geometry>
           <material>
-            <ambient>0.189 0.234 0.054 1.0</ambient>
-            <diffuse>0.420 0.520 0.120 1.0</diffuse>
+            <ambient>0.063 0.207 0.076 1.0</ambient>
+            <diffuse>0.140 0.460 0.170 1.0</diffuse>
             <specular>0.06 0.06 0.06 1</specular>
           </material>
         </visual>
@@ -3303,8 +3303,8 @@
           <pose>2.4420 -0.0150 0.020 0 1.30 6.398</pose>
           <geometry><cylinder><radius>0.0450</radius><length>0.0060</length></cylinder></geometry>
           <material>
-            <ambient>0.189 0.234 0.054 1.0</ambient>
-            <diffuse>0.420 0.520 0.120 1.0</diffuse>
+            <ambient>0.063 0.207 0.076 1.0</ambient>
+            <diffuse>0.140 0.460 0.170 1.0</diffuse>
             <specular>0.06 0.06 0.06 1</specular>
           </material>
         </visual>
@@ -3312,8 +3312,8 @@
           <pose>2.4130 0.0110 0.140 0 1.05 1.163</pose>
           <geometry><cylinder><radius>0.0300</radius><length>0.0050</length></cylinder></geometry>
           <material>
-            <ambient>0.189 0.234 0.054 1.0</ambient>
-            <diffuse>0.420 0.520 0.120 1.0</diffuse>
+            <ambient>0.063 0.207 0.076 1.0</ambient>
+            <diffuse>0.140 0.460 0.170 1.0</diffuse>
             <specular>0.06 0.06 0.06 1</specular>
           </material>
         </visual>
@@ -3321,8 +3321,8 @@
           <pose>2.3690 -0.0070 0.190 0 1.05 2.734</pose>
           <geometry><cylinder><radius>0.0300</radius><length>0.0050</length></cylinder></geometry>
           <material>
-            <ambient>0.189 0.234 0.054 1.0</ambient>
-            <diffuse>0.420 0.520 0.120 1.0</diffuse>
+            <ambient>0.063 0.207 0.076 1.0</ambient>
+            <diffuse>0.140 0.460 0.170 1.0</diffuse>
             <specular>0.06 0.06 0.06 1</specular>
           </material>
         </visual>
@@ -3330,8 +3330,8 @@
           <pose>2.3870 -0.0510 0.140 0 1.05 4.305</pose>
           <geometry><cylinder><radius>0.0300</radius><length>0.0050</length></cylinder></geometry>
           <material>
-            <ambient>0.189 0.234 0.054 1.0</ambient>
-            <diffuse>0.420 0.520 0.120 1.0</diffuse>
+            <ambient>0.063 0.207 0.076 1.0</ambient>
+            <diffuse>0.140 0.460 0.170 1.0</diffuse>
             <specular>0.06 0.06 0.06 1</specular>
           </material>
         </visual>
@@ -3339,8 +3339,8 @@
           <pose>2.4310 -0.0330 0.190 0 1.05 5.876</pose>
           <geometry><cylinder><radius>0.0300</radius><length>0.0050</length></cylinder></geometry>
           <material>
-            <ambient>0.189 0.234 0.054 1.0</ambient>
-            <diffuse>0.420 0.520 0.120 1.0</diffuse>
+            <ambient>0.063 0.207 0.076 1.0</ambient>
+            <diffuse>0.140 0.460 0.170 1.0</diffuse>
             <specular>0.06 0.06 0.06 1</specular>
           </material>
         </visual>
