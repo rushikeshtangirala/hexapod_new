@@ -279,6 +279,64 @@ def full_plant_range(pitch, cam_h, K, plant_top):
     return rise / math.tan(-top_elev) if math.tan(-top_elev) > 0 else 0.0
 
 
+
+# ---------------------------------------------------------------------------
+# Route clearance
+# ---------------------------------------------------------------------------
+ROBOT_R = 0.254          # centre to the outermost foot, from the URDF stance
+
+
+def route_from_launch(launch_path: str):
+    """Pull patrol_waypoints out of farm.launch.py, ignoring its comments."""
+    src = open(launch_path).read()
+    m = re.search(r'"patrol_waypoints"\s*:\s*\[(.*?)\]', src, re.S)
+    if not m:
+        return []
+    body = "\n".join(l.split("#")[0] for l in m.group(1).splitlines())
+    nums = [float(v) for v in re.findall(r"-?\d+\.\d+", body)]
+    return [(nums[i], nums[i + 1]) for i in range(0, len(nums) - 1, 2)]
+
+
+def seg_distance(p, a, b):
+    """Distance from point p to the segment a-b."""
+    ax, ay = a
+    bx, by = b
+    px, py = p
+    dx, dy = bx - ax, by - ay
+    L2 = dx * dx + dy * dy
+    if L2 < 1e-12:
+        return math.dist(p, a)
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / L2))
+    return math.dist(p, (ax + t * dx, ay + t * dy))
+
+
+def plant_footprints(path: str):
+    """Every plant in the world as (name, centre, radius) in the ground plane."""
+    root = ET.parse(path).getroot()
+    world = root.find("world") if root.find("world") is not None else root
+    out = []
+    for model in world.iter("model"):
+        mname = model.get("name", "")
+        if mname not in ("weeds", "crop_rows"):
+            continue
+        groups = {}
+        for vis in model.iter("visual"):
+            pe = vis.find("pose")
+            cyl = vis.find("./geometry/cylinder")
+            if pe is None:
+                continue
+            v = [float(a) for a in pe.text.split()]
+            r = float(cyl.find("radius").text) if cyl is not None else 0.0
+            tag = vis.get("name", "?").rsplit("_", 1)[0]
+            groups.setdefault(tag, []).append((v[0], v[1], r))
+        for tag, ps in groups.items():
+            cx = sum(a for a, _, _ in ps) / len(ps)
+            cy = sum(b for _, b, _ in ps) / len(ps)
+            rad = max(math.hypot(a - cx, b - cy) + r for a, b, r in ps)
+            out.append((f"{mname}/{tag}", (cx, cy), rad))
+    return out
+
+
 # ---------------------------------------------------------------------------
 def main() -> int:
     ap = argparse.ArgumentParser()
@@ -431,6 +489,33 @@ def main() -> int:
     ng = near_ground(pitch, cam_x, cam_h, K)
     check(ng <= 0.30, "the ground at the 0.30 m spray standoff is in frame",
           f"nearest visible ground is {ng:.2f} m from base_link")
+
+    # ------------------------------------------------------- 3. route clearance
+    print("\n3. ROUTE: does the robot drive over anything?")
+    route = route_from_launch(args.launch)
+    if not route:
+        warn("no patrol_waypoints in the launch file", "nothing to check")
+    else:
+        print(f"        {len(route)} waypoints, "
+              f"{sum(math.dist(route[i], route[i+1]) for i in range(len(route)-1)):.2f} m of travel")
+        plants = plant_footprints(args.world)
+        worst = []
+        for name, centre, rad in plants:
+            need = ROBOT_R + rad
+            d = min(seg_distance(centre, route[i], route[i + 1])
+                    for i in range(len(route) - 1))
+            worst.append((d - need, name, d, need))
+        worst.sort()
+        for slack, name, d, need in worst[:4]:
+            check(slack >= 0.0,
+                  f"clears {name}",
+                  f"route passes {d:.3f} m from it, needs {need:.3f} m "
+                  f"({'margin' if slack >= 0 else 'SHORT BY'} {abs(slack):.3f} m)")
+        n_ok = sum(1 for s, *_ in worst if s >= 0.0)
+        print(f"        {n_ok} of {len(worst)} plants cleared; "
+              f"tightest margin {worst[-1][0]:.3f} m is at {worst[-1][1]}"
+              if False else
+              f"        {n_ok} of {len(worst)} plants cleared")
 
     # ----------------------------------------------------------------- sweep
     if args.sweep:

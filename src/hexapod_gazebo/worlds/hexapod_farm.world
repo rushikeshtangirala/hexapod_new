@@ -3246,7 +3246,7 @@
         </visual>
         <!-- DECOY: identical plant, red flowers. Hue is the only cue. -->
         <visual name="decoy_stem">
-          <pose>2.35 -0.44 0.150 0 0 0</pose>
+          <pose>2.4000 -0.0200 0.150 0 0 0</pose>
           <geometry><cylinder><radius>0.0100</radius><length>0.3000</length></cylinder></geometry>
           <material>
             <ambient>0.189 0.234 0.054 1.0</ambient>
@@ -3255,7 +3255,7 @@
           </material>
         </visual>
         <visual name="decoy_ros0">
-          <pose>2.367 -0.401 0.020 0 1.30 1.163</pose>
+          <pose>2.4170 0.0190 0.020 0 1.30 1.163</pose>
           <geometry><cylinder><radius>0.0450</radius><length>0.0060</length></cylinder></geometry>
           <material>
             <ambient>0.189 0.234 0.054 1.0</ambient>
@@ -3264,7 +3264,7 @@
           </material>
         </visual>
         <visual name="decoy_ros1">
-          <pose>2.325 -0.406 0.020 0 1.30 2.210</pose>
+          <pose>2.3750 0.0140 0.020 0 1.30 2.210</pose>
           <geometry><cylinder><radius>0.0450</radius><length>0.0060</length></cylinder></geometry>
           <material>
             <ambient>0.189 0.234 0.054 1.0</ambient>
@@ -3273,7 +3273,7 @@
           </material>
         </visual>
         <visual name="decoy_ros2">
-          <pose>2.308 -0.445 0.020 0 1.30 3.257</pose>
+          <pose>2.3580 -0.0250 0.020 0 1.30 3.257</pose>
           <geometry><cylinder><radius>0.0450</radius><length>0.0060</length></cylinder></geometry>
           <material>
             <ambient>0.189 0.234 0.054 1.0</ambient>
@@ -3282,7 +3282,7 @@
           </material>
         </visual>
         <visual name="decoy_ros3">
-          <pose>2.333 -0.479 0.020 0 1.30 4.304</pose>
+          <pose>2.3830 -0.0590 0.020 0 1.30 4.304</pose>
           <geometry><cylinder><radius>0.0450</radius><length>0.0060</length></cylinder></geometry>
           <material>
             <ambient>0.189 0.234 0.054 1.0</ambient>
@@ -3291,7 +3291,7 @@
           </material>
         </visual>
         <visual name="decoy_ros4">
-          <pose>2.375 -0.474 0.020 0 1.30 5.351</pose>
+          <pose>2.4250 -0.0540 0.020 0 1.30 5.351</pose>
           <geometry><cylinder><radius>0.0450</radius><length>0.0060</length></cylinder></geometry>
           <material>
             <ambient>0.189 0.234 0.054 1.0</ambient>
@@ -3300,7 +3300,7 @@
           </material>
         </visual>
         <visual name="decoy_ros5">
-          <pose>2.392 -0.435 0.020 0 1.30 6.398</pose>
+          <pose>2.4420 -0.0150 0.020 0 1.30 6.398</pose>
           <geometry><cylinder><radius>0.0450</radius><length>0.0060</length></cylinder></geometry>
           <material>
             <ambient>0.189 0.234 0.054 1.0</ambient>
@@ -3309,7 +3309,7 @@
           </material>
         </visual>
         <visual name="decoy_leaf0">
-          <pose>2.363 -0.409 0.140 0 1.05 1.163</pose>
+          <pose>2.4130 0.0110 0.140 0 1.05 1.163</pose>
           <geometry><cylinder><radius>0.0300</radius><length>0.0050</length></cylinder></geometry>
           <material>
             <ambient>0.189 0.234 0.054 1.0</ambient>
@@ -3318,7 +3318,7 @@
           </material>
         </visual>
         <visual name="decoy_leaf1">
-          <pose>2.319 -0.427 0.190 0 1.05 2.734</pose>
+          <pose>2.3690 -0.0070 0.190 0 1.05 2.734</pose>
           <geometry><cylinder><radius>0.0300</radius><length>0.0050</length></cylinder></geometry>
           <material>
             <ambient>0.189 0.234 0.054 1.0</ambient>
@@ -3327,7 +3327,7 @@
           </material>
         </visual>
         <visual name="decoy_leaf2">
-          <pose>2.337 -0.471 0.140 0 1.05 4.305</pose>
+          <pose>2.3870 -0.0510 0.140 0 1.05 4.305</pose>
           <geometry><cylinder><radius>0.0300</radius><length>0.0050</length></cylinder></geometry>
           <material>
             <ambient>0.189 0.234 0.054 1.0</ambient>
@@ -3336,7 +3336,7 @@
           </material>
         </visual>
         <visual name="decoy_leaf3">
-          <pose>2.381 -0.453 0.190 0 1.05 5.876</pose>
+          <pose>2.4310 -0.0330 0.190 0 1.05 5.876</pose>
           <geometry><cylinder><radius>0.0300</radius><length>0.0050</length></cylinder></geometry>
           <material>
             <ambient>0.189 0.234 0.054 1.0</ambient>
@@ -3345,7 +3345,7 @@
           </material>
         </visual>
         <visual name="decoy_fl0">
-          <pose>2.350 -0.440 0.310 0 0.01 0</pose>
+          <pose>2.4000 -0.0200 0.310 0 0.01 0</pose>
           <geometry><cylinder><radius>0.0340</radius><length>0.0100</length></cylinder></geometry>
           <material>
             <ambient>0.369 0.045 0.045 1.0</ambient>
@@ -3354,7 +3354,7 @@
           </material>
         </visual>
         <visual name="decoy_fl1">
-          <pose>2.386 -0.426 0.292 0 0.09 0</pose>
+          <pose>2.4360 -0.0060 0.292 0 0.09 0</pose>
           <geometry><cylinder><radius>0.0260</radius><length>0.0100</length></cylinder></geometry>
           <material>
             <ambient>0.369 0.045 0.045 1.0</ambient>
@@ -3363,7 +3363,7 @@
           </material>
         </visual>
         <visual name="decoy_fl2">
-          <pose>2.320 -0.460 0.286 0 0.17 0</pose>
+          <pose>2.3700 -0.0400 0.286 0 0.17 0</pose>
           <geometry><cylinder><radius>0.0240</radius><length>0.0100</length></cylinder></geometry>
           <material>
             <ambient>0.369 0.045 0.045 1.0</ambient>
@@ -3372,7 +3372,7 @@
           </material>
         </visual>
         <visual name="decoy_fl3">
-          <pose>2.360 -0.476 0.272 0 0.18 0</pose>
+          <pose>2.4100 -0.0560 0.272 0 0.18 0</pose>
           <geometry><cylinder><radius>0.0220</radius><length>0.0100</length></cylinder></geometry>
           <material>
             <ambient>0.369 0.045 0.045 1.0</ambient>
@@ -3381,7 +3381,7 @@
           </material>
         </visual>
         <visual name="decoy_fl4">
-          <pose>2.322 -0.410 0.266 0 0.20 0</pose>
+          <pose>2.3720 0.0100 0.266 0 0.20 0</pose>
           <geometry><cylinder><radius>0.0200</radius><length>0.0100</length></cylinder></geometry>
           <material>
             <ambient>0.369 0.045 0.045 1.0</ambient>
