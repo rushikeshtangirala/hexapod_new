@@ -78,7 +78,7 @@ Dependency direction (arrows point at dependencies — note there are no cycles)
 `hexapod_description` depends on nothing. That is the property that makes the whole
 stack portable to hardware in Phase 9.
 
-## 4. Roadmap — 10 working days
+## 4. Roadmap — 10 working days, plus the agricultural extension
 
 | Day | Phase | Milestone | Gate to pass |
 |---|---|---|---|
@@ -90,12 +90,21 @@ stack portable to hardware in Phase 9.
 | 6 | 5 | ros2_control + gazebo_ros2_control, controllers spawn | `ros2 control list_controllers` all **active** |
 | 7 | 6 | All 18 joints individually commanded and verified | Sign/axis map table filled in, `/joint_states` tracks commands |
 | 8 | 7 | Analytic leg IK + keyboard teleop | IK↔FK round-trip error < 1e-6 m; foot reaches commanded points |
-| 9 | 8 | Tripod gait walking in Gazebo | Body translates ≥ 0.5 m/s command tracking, no leg collisions |
+| 9 | 8 | Tripod gait walking in Gazebo | Body translates ≥ 0.5 m at the commanded 0.08 m/s, tracking error < 10%, no leg collisions |
 | 10 | 9 | Hardware interface stub, docs, demo recording | Sim/real launch switch works; report material complete |
+| 11 | 10 | Perception and spray mission in the farm world | `verify_vision.py` passes; mission sprays every weed and ignores the decoy |
+| 12 | 11 | Leg odometry measured from joint states | `test_leg_odometry.py` passes; live error < 5% of distance travelled vs ground truth |
+| 13 | 12 | SLAM on measured rather than commanded pose | Map built with `/leg_odom` as the odometry source; dimensions within 5% of the world file |
 
 **Deadline discipline:** Days 1–7 are the critical path to a *controllable robot*.
 Days 8–10 are the demo. If a day slips, cut scope from Phase 9, never from Phase 3 —
 bad inertias will silently poison every phase after them.
+
+**Phases 10–12 are the agricultural extension.** They were built after the
+original ten days and for a while had no gates, which is exactly how the
+revision 6 world silently broke weed detection: the camera pitch and the
+detector's shape assumption stopped agreeing with the plants, and nothing was
+comparing them. They are gated here on the same terms as everything else.
 
 ## 5. Verification gates
 
