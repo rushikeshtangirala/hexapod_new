@@ -162,6 +162,27 @@ def generate_launch_description() -> LaunchDescription:
                     "max_linear_speed": 0.08,
                     "max_angular_speed": 0.30,
                     "max_stems": 4,              # four weeds in this field
+                    # THE COVERAGE ROUTE.
+                    #
+                    # A lane straight down the middle of the field, between
+                    # the two crop rows at y = +/-0.62, from just ahead of the
+                    # spawn point to the far end. The four weeds sit at
+                    # x = 1.05, 1.95, 2.85, 3.75 with |y| <= 0.1, so a robot
+                    # driving this lane passes every one of them inside the
+                    # 0.6 to 3.0 m band the camera can resolve.
+                    #
+                    # y = 0 rather than an offset lane: it leaves 0.62 m to
+                    # the trunks on either side, which is the widest berth
+                    # available and keeps the lidar safety stop out of the
+                    # picture except for real obstacles.
+                    "patrol_waypoints": [
+                        0.80, 0.0,
+                        1.60, 0.0,
+                        2.40, 0.0,
+                        3.20, 0.0,
+                        4.00, 0.0,
+                    ],
+                    "waypoint_tol": 0.25,
                     "standoff": 0.30,
                     "spray_time": 3.0,
                     # Crop trunks are 0.45 m off the robot's path and do carry

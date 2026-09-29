@@ -264,6 +264,109 @@ def test_full_run_against_a_fake_field() -> None:
           f"{[(round(a,2), round(b,2)) for a, b in m.sprayed]}")
 
 
+def _drive(m, stems, x=0.0, y=0.0, yaw=0.0, t_max=900.0, dt=0.1, seed=7):
+    """
+    Closed loop with the same crude-but-honest camera model as test 8:
+    nearest qualifying stem only, real field of view, real range window.
+    Returns (sprayed, t, x, y).
+    """
+    random.seed(seed)
+    t = 0.0
+    while t < t_max and m.state != "DONE":
+        best = None
+        for s in stems:
+            bx = (s[0] - x) * math.cos(yaw) + (s[1] - y) * math.sin(yaw)
+            by = -(s[0] - x) * math.sin(yaw) + (s[1] - y) * math.cos(yaw)
+            cx = bx - 0.156
+            if cx < 0.11 or cx > 3.6:
+                continue
+            if abs(math.atan2(by, cx)) > math.radians(30):
+                continue
+            d = math.hypot(bx, by)
+            if best is None or d < best[0]:
+                best = (d, bx, by)
+        if best and int(t * 10) % 2 == 0:
+            _, bx, by = best
+            bx += random.gauss(0, 0.01)
+            by += random.gauss(0, 0.01)
+            m.on_detection((x + bx * math.cos(yaw) - by * math.sin(yaw),
+                            y + bx * math.sin(yaw) + by * math.cos(yaw)), t)
+        vx, wz, _ = m.step(x, y, yaw, t)
+        yaw += wz * dt
+        x += vx * math.cos(yaw) * dt
+        y += vx * math.sin(yaw) * dt
+        t += dt
+    return m.sprayed, t, x, y
+
+
+def test_patrol_covers_the_route() -> None:
+    """
+    The failure this state exists to fix: with no route, SEARCH turns on the
+    spot, sweeps a full circle, sees nothing new and declares DONE a metre
+    into a four metre field. The robot must DRIVE to cover ground.
+    """
+    print("\n9. Patrol drives the route")
+    route = [(0.8, 0.0), (1.6, 0.0), (2.4, 0.0), (3.2, 0.0), (4.0, 0.0)]
+
+    m0 = MissionLogic()
+    check(m0.state == "SEARCH", "with no waypoints the old behaviour is kept")
+    _, _, x0, _ = _drive(m0, [], t_max=400.0)
+    check(abs(x0) < 0.05, "and it does not travel: it turns on the spot",
+          f"ended at x = {x0:.3f} m")
+
+    m = MissionLogic(waypoints=route)
+    check(m.state == "PATROL", "with waypoints it starts on the route")
+    _, t, x, y = _drive(m, [], t_max=900.0)
+    check(m.state == "DONE", "reaches the end of the route")
+    check(x > 3.7, "and actually crosses the field",
+          f"ended at x = {x:.2f} m, y = {y:.2f} m after {t:.0f} s")
+    check(m.wp_i >= len(route), "every waypoint visited",
+          f"{m.wp_i} of {len(route)}")
+
+
+def test_patrol_sprays_the_whole_field() -> None:
+    """The real mission: four weeds spread along the lane, as in the world."""
+    print("\n10. Patrol finds and sprays every weed in the field")
+    route = [(0.8, 0.0), (1.6, 0.0), (2.4, 0.0), (3.2, 0.0), (4.0, 0.0)]
+    weeds = [(1.05, 0.03), (1.95, -0.10), (2.85, 0.09), (3.75, -0.05)]
+
+    m = MissionLogic(max_stems=4, waypoints=route)
+    sprayed, t, x, _ = _drive(m, weeds, t_max=1800.0)
+
+    check(len(sprayed) == 4, "all four weeds sprayed",
+          f"sprayed {len(sprayed)} of 4 in {t:.0f} s")
+    for truth in weeds:
+        near = min((math.dist(truth, s) for s in sprayed), default=9.9)
+        check(near < 0.12, f"weed at {truth} treated within 12 cm",
+              f"nearest spray {near*100:.1f} cm away")
+    check(m.state == "DONE", "mission ends cleanly")
+    print(f"  finished at t={t:.0f}s, x={x:.2f} m, state {m.state}")
+
+
+def test_patrol_resumes_after_a_spray() -> None:
+    """A weed must not end the route: the robot goes back to covering ground."""
+    print("\n11. The route resumes after each spray")
+    route = [(1.0, 0.0), (2.0, 0.0), (3.0, 0.0)]
+    m = MissionLogic(max_stems=4, waypoints=route)
+    m.wp_i = 1
+    m.target = (1.0, 0.0)
+    m._set("SPRAY", 0.0, "test")
+    m.step(1.0, 0.0, 0.0, 99.0)          # spray_time elapsed
+    check(m.state == "PATROL", "returns to PATROL, not SEARCH",
+          f"state is {m.state}")
+    check(m.wp_i == 1, "and picks the route up where it left off",
+          f"waypoint index {m.wp_i}")
+
+    # with the route exhausted there is nothing to resume, so it searches
+    m2 = MissionLogic(max_stems=4, waypoints=route)
+    m2.wp_i = len(route)
+    m2.target = (1.0, 0.0)
+    m2._set("SPRAY", 0.0, "test")
+    m2.step(1.0, 0.0, 0.0, 99.0)
+    check(m2.state == "SEARCH", "falls back to SEARCH once the route is done",
+          f"state is {m2.state}")
+
+
 # ---------------------------------------------------------------------------
 def main() -> int:
     print("=" * 74)
@@ -277,7 +380,10 @@ def main() -> int:
                test_search_terminates,
                test_approach_timeout,
                test_lidar_safety_stop,
-               test_full_run_against_a_fake_field):
+               test_full_run_against_a_fake_field,
+               test_patrol_covers_the_route,
+               test_patrol_sprays_the_whole_field,
+               test_patrol_resumes_after_a_spray):
         fn()
     print("\n" + "=" * 74)
     print(f" {'FAILED: ' + str(FAILED) if FAILED else 'all checks passed'}")

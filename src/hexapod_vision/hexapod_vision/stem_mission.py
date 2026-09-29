@@ -82,7 +82,8 @@ class MissionLogic:
     def __init__(self, max_lin=0.08, max_ang=0.30, standoff=0.30,
                  same_stem_radius=0.25, confirm_hits=3, spray_time=3.0,
                  max_stems=3, approach_timeout=180.0,
-                 safety_distance=0.35, blocked_timeout=15.0):
+                 safety_distance=0.35, blocked_timeout=15.0,
+                 waypoints=None, waypoint_tol=0.25):
         self.max_lin = max_lin
         self.max_ang = max_ang
         self.standoff = standoff
@@ -94,7 +95,23 @@ class MissionLogic:
         self.safety_distance = safety_distance
         self.blocked_timeout = blocked_timeout
 
-        self.state = "SEARCH"
+        # PATROL: the coverage route, in world coordinates.
+        #
+        # Without this the mission could only ever treat weeds that happened
+        # to be visible from where the robot was standing when it started.
+        # SEARCH turns on the spot and returns vx = 0 by design, so once it
+        # had swept a full turn it declared "nothing new" and stopped, a few
+        # body lengths into a four metre field. Turning is how you LOOK;
+        # driving a route is how you COVER GROUND, and they are different
+        # jobs.
+        #
+        # Given an empty list the class behaves exactly as it did before, so
+        # every existing test still describes something real.
+        self.waypoints = [tuple(w) for w in (waypoints or [])]
+        self.waypoint_tol = waypoint_tol
+        self.wp_i = 0
+
+        self.state = "PATROL" if self.waypoints else "SEARCH"
         self.sprayed: list[tuple[float, float]] = []
         self.target: tuple[float, float] | None = None
         self.candidate: tuple[float, float] | None = None
@@ -133,6 +150,39 @@ class MissionLogic:
         self.last_yaw = None
         self._set("SEARCH", now, msg)
 
+    def _resume(self, now: float, msg: str) -> None:
+        """
+        Go back to covering the field after a stem is dealt with.
+
+        Returns to PATROL when there is route left, because the route is what
+        finds the next weed. Falls back to SEARCH only when there is no route
+        at all, which keeps the old single-spot behaviour available.
+        """
+        self.target = None
+        self.candidate = None
+        self.hits = 0
+        if self.waypoints and self.wp_i < len(self.waypoints):
+            self._set("PATROL", now, msg)
+        else:
+            self._start_search(now, msg)
+
+    def _drive_to(self, goal, x, y, yaw):
+        """
+        Velocity that walks the body towards a world point.
+
+        Shared by PATROL and APPROACH so the two cannot drift apart: a robot
+        that approaches a weed differently from how it drives a route is two
+        controllers to tune and two to explain.
+        """
+        dx, dy = goal[0] - x, goal[1] - y
+        dist = math.hypot(dx, dy)
+        herr = wrap(math.atan2(dy, dx) - yaw)
+        wz = max(-self.max_ang, min(self.max_ang, 1.5 * herr))
+        vx = 0.0
+        if abs(herr) < math.radians(20):
+            vx = self.max_lin * math.cos(herr)
+        return vx, wz, dist, herr
+
     # -- input: one detection, already converted to WORLD frame --------------
     def on_detection(self, p: tuple[float, float], now: float) -> None:
         if self._is_sprayed(p):
@@ -146,7 +196,7 @@ class MissionLogic:
                                self.target[1] + a * (p[1] - self.target[1]))
             return                              # reason 2: other stems ignored
 
-        if self.state == "SEARCH":
+        if self.state in ("SEARCH", "PATROL"):
             if self.candidate and math.dist(p, self.candidate) < self.same_r:
                 self.hits += 1
             else:
@@ -172,6 +222,36 @@ class MissionLogic:
 
     # -- control step: robot pose in, (vx, wz, spray) out --------------------
     def step(self, x: float, y: float, yaw: float, now: float):
+        if self.state == "PATROL":
+            if self.wp_i >= len(self.waypoints):
+                self._set("DONE", now,
+                          f"route complete, sprayed {len(self.sprayed)} stems")
+                return 0.0, 0.0, False
+            goal = self.waypoints[self.wp_i]
+            vx, wz, dist, _ = self._drive_to(goal, x, y, yaw)
+            if dist <= self.waypoint_tol:
+                self.wp_i += 1
+                if self.wp_i >= len(self.waypoints):
+                    self._set("DONE", now,
+                              f"route complete, sprayed {len(self.sprayed)} stems")
+                    return 0.0, 0.0, False
+                self._set("PATROL", now,
+                          f"waypoint {self.wp_i} of {len(self.waypoints)}: "
+                          f"heading for ({self.waypoints[self.wp_i][0]:.2f}, "
+                          f"{self.waypoints[self.wp_i][1]:.2f})")
+                return 0.0, 0.0, False
+            # Same safety rule as APPROACH: stop driving, keep turning, and
+            # give up on THIS waypoint rather than the whole mission.
+            if self.blocked_since is not None:
+                vx = 0.0
+                if now - self.blocked_since > self.blocked_timeout:
+                    self.wp_i += 1
+                    self._set("PATROL", now,
+                              f"blocked for {self.blocked_timeout:.0f}s, "
+                              f"skipping to waypoint {self.wp_i}")
+                    return 0.0, 0.0, False
+            return vx, wz, False
+
         if self.state == "SEARCH":
             if self.last_yaw is not None:
                 self.turned += wrap(yaw - self.last_yaw)
@@ -181,6 +261,9 @@ class MissionLogic:
             if abs(err) < math.radians(3):
                 self.sweep_i += 1
                 if self.sweep_i >= len(self.sweep):
+                    if self.waypoints and self.wp_i < len(self.waypoints):
+                        self._resume(now, "nothing new here, back to the route")
+                        return 0.0, 0.0, False
                     self._set("DONE", now, "full search turn, nothing new")
                     return 0.0, 0.0, False
             wz = math.copysign(self.max_ang * 0.8, err)
@@ -195,7 +278,7 @@ class MissionLogic:
                 return 0.0, 0.0, True
             if now - self.t_state > self.approach_timeout:
                 self.sprayed.append(self.target)     # skip it, don't loop
-                self._start_search(now, "approach timed out, skipping stem")
+                self._resume(now, "approach timed out, skipping stem")
                 return 0.0, 0.0, False
             wz = max(-self.max_ang, min(self.max_ang, 1.5 * herr))
             # walk only when roughly facing it; slow down near the stop point
@@ -210,7 +293,7 @@ class MissionLogic:
                 vx = 0.0
                 if now - self.blocked_since > self.blocked_timeout:
                     self.sprayed.append(self.target)   # unreachable, skip it
-                    self._start_search(
+                    self._resume(
                         now, f"blocked for {self.blocked_timeout:.0f}s, "
                              f"abandoning this stem")
                     return 0.0, 0.0, False
@@ -223,7 +306,7 @@ class MissionLogic:
                 if n >= self.max_stems:
                     self._set("DONE", now, f"sprayed {n} stems, mission complete")
                     return 0.0, 0.0, False
-                self._start_search(now, f"sprayed stem {n}, searching for next")
+                self._resume(now, f"sprayed stem {n}, back to the route")
                 return 0.0, 0.0, False
             return 0.0, 0.0, True
 
@@ -233,6 +316,16 @@ class MissionLogic:
 # ----------------------------------------------------------------------------
 # PART 2: the ROS 2 node. Only plumbing: TF in, topics in and out.
 # ----------------------------------------------------------------------------
+
+
+def _pairs(flat):
+    """[x1, y1, x2, y2, ...] -> [(x1, y1), (x2, y2), ...], tolerating None."""
+    if not flat:
+        return []
+    if len(flat) % 2:
+        raise ValueError(
+            f"patrol_waypoints needs an even number of values, got {len(flat)}")
+    return [(float(flat[i]), float(flat[i + 1])) for i in range(0, len(flat), 2)]
 
 
 def main() -> None:
@@ -309,6 +402,13 @@ def main() -> None:
                 max_stems=d("max_stems", 3).value,
                 safety_distance=d("safety_distance", 0.35).value,
                 blocked_timeout=d("blocked_timeout", 15.0).value,
+                # The coverage route, as a flat [x1, y1, x2, y2, ...] list
+                # because ROS 2 parameters have no list-of-pairs type. An
+                # empty list means "stand and turn", the old behaviour.
+                waypoints=_pairs(d(
+                    "patrol_waypoints",
+                    rclpy.Parameter.Type.DOUBLE_ARRAY).value),
+                waypoint_tol=d("waypoint_tol", 0.25).value,
             )
             # Half-angle of the arc the safety stop watches, each side of
             # straight ahead. Wide enough to cover the body, narrow enough
