@@ -144,8 +144,8 @@ def generate_launch_description() -> LaunchDescription:
                 name="stem_detector", output="screen",
                 parameters=[{
                     "use_sim_time": True,
-                    "h_min": 27, "h_max": 44,    # weed 34; trunk 14, crop 62
-                    "s_min": 175,                # weeds >= 196, straw bale <= 156
+                    "h_min": 24, "h_max": 44,    # measured; see tune_detector.py
+                    "s_min": 120,               # reverted: 175 rejected every real pixel
                     "v_min": 150,                # crop <= 133, weed 242
                     "min_area_px": 40.0,
                     "min_aspect": 1.2,           # the weed is tall and thin
