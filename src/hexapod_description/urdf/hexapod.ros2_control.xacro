@@ -55,6 +55,13 @@
 ==========================================================================  -->
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
+  <!-- Sim/real selection. See hexapod.urdf.xacro for why these are consumed
+       with xacro:if rather than a boolean expression. -->
+  <xacro:arg name="use_hardware" default="false"/>
+  <xacro:arg name="hardware_plugin" default="mock_components/GenericSystem"/>
+  <xacro:arg name="servo_port" default="/dev/ttyUSB0"/>
+  <xacro:arg name="servo_baud" default="115200"/>
+
   <!-- ====================================================================
        CONTROL MODE: position or effort
        ====================================================================
@@ -166,10 +173,25 @@
   ==================================================================== -->
   <ros2_control name="HexapodSystem" type="system">
     <hardware>
-      <!-- Phase 9 swaps THIS LINE and nothing else:
-             hexapod_hardware/HexapodServoBus
-           The 18 joint blocks below stay byte for byte identical. -->
-      <plugin>gazebo_ros2_control/GazeboSystem</plugin>
+      <!-- Phase 9. This is the ONLY part that differs between simulation and
+           the real robot; the 18 joint blocks below are byte for byte
+           identical either way, which is the claim the architecture makes.
+
+           hardware_plugin defaults to mock_components/GenericSystem, which
+           ships with ros2_control and loops commands straight back as state.
+           That is not the servo bus (it drives no motors), but it makes
+           the switch REAL and testable today: the controller manager runs
+           outside Gazebo, the controllers activate, and the gait produces
+           /joint_states. Point hardware_plugin at hexapod_hardware/HexapodServoBus
+           once that component is written and nothing else here changes. -->
+      <xacro:if value="$(arg use_hardware)">
+        <plugin>$(arg hardware_plugin)</plugin>
+        <param name="port">$(arg servo_port)</param>
+        <param name="baud">$(arg servo_baud)</param>
+      </xacro:if>
+      <xacro:unless value="$(arg use_hardware)">
+        <plugin>gazebo_ros2_control/GazeboSystem</plugin>
+      </xacro:unless>
     </hardware>
 
     <xacro:leg_ros2_control prefix="lf"/>
@@ -202,6 +224,10 @@
        legs that cannot hold the robot up. Applying our gains to the repo
        model gives an absurdly stiff joint. They are not interchangeable and
        must not be selected independently. -->
+  <!-- Simulation only. On hardware the controller manager is an ordinary
+       process (ros2_control_node) started by hardware.launch.py, because
+       there is no physics step to run in lockstep with. -->
+  <xacro:unless value="$(arg use_hardware)">
   <gazebo>
     <plugin filename="libgazebo_ros2_control.so" name="gazebo_ros2_control">
       <xacro:if value="${repo_mode}">
@@ -214,5 +240,6 @@
       <robot_param_node>robot_state_publisher</robot_param_node>
     </plugin>
   </gazebo>
+  </xacro:unless>
 
 </robot>

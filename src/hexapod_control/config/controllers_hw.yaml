@@ -1,0 +1,74 @@
+# =============================================================================
+# controllers_hw.yaml : controller_manager configuration for the REAL robot
+# =============================================================================
+# HOW THIS DIFFERS FROM controllers.yaml, AND WHY
+#
+# 1. use_sim_time is false. There is no /clock on hardware. Leaving it true
+#    makes every controller block forever waiting for a clock that never
+#    arrives, which presents as "controllers never activate" with no error.
+#
+# 2. update_rate is 100, not 200. In simulation the loop is free; on hardware
+#    it is bounded by the serial bus. 18 servos at 115200 baud is roughly
+#    1.6 ms of traffic per full write, so 100 Hz leaves headroom for reads.
+#    Setting a rate the bus cannot sustain does not fail loudly, it just
+#    drops cycles and makes the gait stutter.
+#
+# 3. Only the POSITION path is declared. Hobby servos take an angle, not a
+#    torque, so the effort controller has no meaning here. The joints expose
+#    position command interfaces when the model is expanded with
+#    control_mode:=position, which hardware.launch.py always does.
+#
+# The joint list is identical to controllers.yaml, in the same order. That is
+# the point of the exercise: the controller does not know or care which
+# hardware component is underneath it.
+# =============================================================================
+
+controller_manager:
+  ros__parameters:
+    update_rate: 100
+    use_sim_time: false
+
+    joint_state_broadcaster:
+      type: joint_state_broadcaster/JointStateBroadcaster
+
+    leg_position_controller:
+      type: joint_trajectory_controller/JointTrajectoryController
+
+leg_position_controller:
+  ros__parameters:
+    command_interfaces:
+      - position
+
+    state_interfaces:
+      - position
+      - velocity
+
+    # Same reasoning as the simulation config: the gait is regenerated every
+    # cycle and streamed one point at a time, so each point legitimately ends
+    # with non-zero velocity.
+    allow_nonzero_velocity_at_trajectory_end: true
+    open_loop_control: false
+
+    constraints:
+      stopped_velocity_tolerance: 0.05
+      goal_time: 0.0
+
+    joints:
+      - lf_coxa_joint
+      - lf_femur_joint
+      - lf_tibia_joint
+      - lm_coxa_joint
+      - lm_femur_joint
+      - lm_tibia_joint
+      - lr_coxa_joint
+      - lr_femur_joint
+      - lr_tibia_joint
+      - rf_coxa_joint
+      - rf_femur_joint
+      - rf_tibia_joint
+      - rm_coxa_joint
+      - rm_femur_joint
+      - rm_tibia_joint
+      - rr_coxa_joint
+      - rr_femur_joint
+      - rr_tibia_joint

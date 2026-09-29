@@ -51,10 +51,32 @@
   <xacro:arg name="control_mode" default="effort"/>
 
   <xacro:arg name="sim" default="true"/>
+
+  <!-- THE SIM/REAL SWITCH.
+       ros2_control is needed by BOTH paths: it is the interface, not the
+       simulator. Only hexapod.gazebo.xacro is simulation-only. So the two
+       branches below are not "with ros2_control" and "without"; they are
+       "which hardware component does ros2_control load", which is the whole
+       point of the abstraction.
+
+           sim:=true                    Gazebo, GazeboSystem
+           sim:=false use_hardware:=true  real robot, the servo bus plugin
+
+       Nested conditionals rather than a boolean expression, deliberately:
+       inside ${...} a xacro arg is a STRING, and the string "false" is
+       truthy, so ${sim or use_hardware} is always true. That mistake is
+       silent and would load the Gazebo plugin onto the real robot. -->
+  <xacro:arg name="use_hardware" default="false"/>
+
   <xacro:if value="$(arg sim)">
     <xacro:include filename="$(find hexapod_description)/urdf/hexapod.ros2_control.xacro"/>
     <xacro:include filename="$(find hexapod_description)/urdf/hexapod.gazebo.xacro"/>
   </xacro:if>
+  <xacro:unless value="$(arg sim)">
+    <xacro:if value="$(arg use_hardware)">
+      <xacro:include filename="$(find hexapod_description)/urdf/hexapod.ros2_control.xacro"/>
+    </xacro:if>
+  </xacro:unless>
 
   <!-- ====================================================================
        OPTIONAL WORLD ANCHOR
