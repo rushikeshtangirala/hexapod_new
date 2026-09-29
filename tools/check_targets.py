@@ -74,25 +74,71 @@ def main() -> None:
     from nav_msgs.msg import Odometry
     from geometry_msgs.msg import PointStamped
 
+    from rclpy.qos import qos_profile_sensor_data
+    from std_msgs.msg import Bool
+    from tf2_ros import Buffer, TransformListener
+
     class Check(Node):
         def __init__(self):
             super().__init__("check_targets")
             self.robot = None
             self.n = 0
+            self.raw = 0            # detections seen, pose or no pose
+            self.det_flag = 0       # /stem/detected messages saying True
+            self.det_msgs = 0       # /stem/detected messages of any kind
+            self.odom_msgs = 0
             self.errs = []
             self.hits = {}
             self.create_subscription(Odometry, "/odom", self.on_odom, 10)
             self.create_subscription(PointStamped, "/stem/position", self.on_stem, 10)
+            # /stem/detected is published on EVERY frame, true or false, so it
+            # separates "the detector is not running" from "the detector is
+            # running and finding nothing".
+            self.create_subscription(Bool, "/stem/detected", self.on_det, 10)
+            self.tf = Buffer()
+            self.tfl = TransformListener(self.tf, self)
+            self.create_timer(3.0, self.heartbeat)
+
+        def on_det(self, m):
+            self.det_msgs += 1
+            if m.data:
+                self.det_flag += 1
+
+        def pose_from_tf(self):
+            """Fall back to TF if /odom is not being published."""
+            try:
+                from rclpy.time import Time
+                tr = self.tf.lookup_transform("world", "base_link", Time())
+            except Exception:
+                return None
+            q = tr.transform.rotation
+            yaw = math.atan2(2 * (q.w * q.z + q.x * q.y),
+                             1 - 2 * (q.y * q.y + q.z * q.z))
+            return (tr.transform.translation.x, tr.transform.translation.y, yaw)
+
+        def heartbeat(self):
+            if self.robot is None:
+                self.robot = self.pose_from_tf()
+            pose = ("/odom" if self.odom_msgs else
+                    ("world->base_link TF" if self.robot else "NONE"))
+            print(f"    [status] pose from {pose:22s} "
+                  f"| /stem/detected {self.det_msgs:5d} msgs, "
+                  f"{self.det_flag:4d} say a weed is visible "
+                  f"| /stem/position {self.raw:4d} msgs")
 
         def on_odom(self, m):
+            self.odom_msgs += 1
             q = m.pose.pose.orientation
             yaw = math.atan2(2 * (q.w * q.z + q.x * q.y),
                              1 - 2 * (q.y * q.y + q.z * q.z))
             self.robot = (m.pose.pose.position.x, m.pose.pose.position.y, yaw)
 
         def on_stem(self, msg):
+            self.raw += 1
             if self.robot is None:
-                return
+                self.robot = self.pose_from_tf()
+            if self.robot is None:
+                return                      # counted in self.raw regardless
             self.n += 1
             if self.n % 5:                      # one line per five, it is 15 Hz
                 return
@@ -111,10 +157,35 @@ def main() -> None:
 
         def summary(self):
             print("\n" + "=" * 70)
+            print(f"  /stem/detected     {self.det_msgs} messages, "
+                  f"{self.det_flag} reporting a weed in view")
+            print(f"  /stem/position     {self.raw} messages")
+            print(f"  /odom              {self.odom_msgs} messages")
+            print(f"  robot pose         "
+                  f"{'available' if self.robot else 'NEVER AVAILABLE'}")
             if not self.errs:
-                print("  NO DETECTIONS AT ALL.")
-                print("  The detector published nothing on /stem/position.")
-                print("  That is a perception problem, not a mission problem.")
+                print()
+                if self.det_msgs == 0:
+                    print("  THE DETECTOR IS NOT RUNNING.")
+                    print("  Nothing arrived on /stem/detected, which it publishes on")
+                    print("  every camera frame. Check that stem_detector started, and")
+                    print("  that /camera/image_raw is alive.")
+                elif self.det_flag == 0:
+                    print("  THE DETECTOR IS RUNNING AND SEEING NOTHING.")
+                    print("  Every frame reported 'no weed'. The colour or shape gate")
+                    print("  is rejecting the plants. This is the perception problem,")
+                    print("  and /stem/debug_image will show which pixels survive.")
+                elif self.raw == 0:
+                    print("  IT SEES A WEED BUT CANNOT PLACE IT.")
+                    print("  /stem/detected says yes, /stem/position says nothing, so")
+                    print("  ground_point() is returning None: the bottom of the blob")
+                    print("  is not visible, or the ray never reaches the ground.")
+                    print("  That is the range estimate, not the colour window.")
+                else:
+                    print("  DETECTIONS ARRIVED BUT THERE WAS NO ROBOT POSE.")
+                    print("  Neither /odom nor the world->base_link transform was")
+                    print("  available, so nothing could be converted to world")
+                    print("  coordinates. body_driver is probably not running.")
                 print("=" * 70)
                 return
             e = sorted(self.errs)
