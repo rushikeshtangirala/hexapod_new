@@ -38,10 +38,23 @@ STATES
 
 Topics
   sub  /stem/position   geometry_msgs/PointStamped   (base_link)
+  sub  /scan            sensor_msgs/LaserScan        forward-arc safety stop
   pub  /cmd_vel         geometry_msgs/Twist
   pub  /spray           std_msgs/Bool
   pub  /mission/state   std_msgs/String
   call /spawn_entity    gazebo_msgs/SpawnEntity      one blue marker per spray
+
+WHY THE LIDAR IS IN THE CONTROL LOOP, NOT JUST THE MAP
+The lidar earns its place twice. slam_toolbox uses it to build the map, and
+this node uses it to refuse to walk into anything: the closest return inside a
+forward arc is checked every scan, and while something is nearer than
+`safety_distance` the robot may turn but may not advance. If the way stays
+blocked for `blocked_timeout` the target is abandoned and the search resumes,
+because a target you cannot reach is not worth standing in front of.
+
+Stems are visual-only in the world and so are invisible to the lidar, which is
+convenient here: the safety stop fires on walls, crates and the pillar, never
+on the plant the robot is deliberately approaching.
 
 WHY A MARKER IN GAZEBO RATHER THAN RVIZ
 A log line proves the spray happened to whoever reads the log. The examiner
@@ -68,7 +81,8 @@ def wrap(a: float) -> float:
 class MissionLogic:
     def __init__(self, max_lin=0.08, max_ang=0.30, standoff=0.30,
                  same_stem_radius=0.25, confirm_hits=3, spray_time=3.0,
-                 max_stems=3, approach_timeout=180.0):
+                 max_stems=3, approach_timeout=180.0,
+                 safety_distance=0.35, blocked_timeout=15.0):
         self.max_lin = max_lin
         self.max_ang = max_ang
         self.standoff = standoff
@@ -77,6 +91,8 @@ class MissionLogic:
         self.spray_time = spray_time
         self.max_stems = max_stems
         self.approach_timeout = approach_timeout
+        self.safety_distance = safety_distance
+        self.blocked_timeout = blocked_timeout
 
         self.state = "SEARCH"
         self.sprayed: list[tuple[float, float]] = []
@@ -85,6 +101,12 @@ class MissionLogic:
         self.hits = 0
         self.t_state = 0.0          # time the current state started
         self.log: list[str] = []
+
+        # Closest obstacle in the forward arc, and since when. inf means the
+        # way is clear OR no scan has arrived yet: a node with no lidar
+        # behaves exactly as before, which is why /scan is optional.
+        self.obstacle = float("inf")
+        self.blocked_since: float | None = None
 
         # search sweep: accumulated turn targets relative to search start
         self.sweep = [math.radians(60), math.radians(-60),
@@ -134,6 +156,20 @@ class MissionLogic:
                 self._set("APPROACH", now,
                           f"target locked at world ({p[0]:.2f}, {p[1]:.2f})")
 
+    # -- input: closest range in the forward arc, metres ---------------------
+    def set_obstacle(self, distance: float, now: float) -> None:
+        self.obstacle = distance
+        if distance < self.safety_distance:
+            if self.blocked_since is None:
+                self.blocked_since = now
+                self.log.append(
+                    f"[{now:7.1f}s] SAFETY   obstacle at {distance:.2f} m, "
+                    f"holding position")
+        else:
+            if self.blocked_since is not None:
+                self.log.append(f"[{now:7.1f}s] SAFETY   way is clear again")
+            self.blocked_since = None
+
     # -- control step: robot pose in, (vx, wz, spray) out --------------------
     def step(self, x: float, y: float, yaw: float, now: float):
         if self.state == "SEARCH":
@@ -166,6 +202,18 @@ class MissionLogic:
             vx = 0.0
             if abs(herr) < math.radians(20):
                 vx = self.max_lin * math.cos(herr) * min(1.0, (dist - self.standoff) / 0.15 + 0.3)
+
+            # SAFETY STOP. Turning stays allowed on purpose: rotating in place
+            # cannot reduce the distance to something in front, and it is how
+            # the robot gets itself out of the corner it walked into.
+            if self.blocked_since is not None:
+                vx = 0.0
+                if now - self.blocked_since > self.blocked_timeout:
+                    self.sprayed.append(self.target)   # unreachable, skip it
+                    self._start_search(
+                        now, f"blocked for {self.blocked_timeout:.0f}s, "
+                             f"abandoning this stem")
+                    return 0.0, 0.0, False
             return vx, wz, False
 
         if self.state == "SPRAY":
@@ -192,6 +240,8 @@ def main() -> None:
     from rclpy.node import Node
     from rclpy.time import Time
     from geometry_msgs.msg import PointStamped, Twist
+    from rclpy.qos import qos_profile_sensor_data
+    from sensor_msgs.msg import LaserScan
     from std_msgs.msg import Bool, String
     from gazebo_msgs.srv import SpawnEntity
     from tf2_ros import Buffer, TransformListener
@@ -199,16 +249,46 @@ def main() -> None:
     # Visual only, static, no collision and no inertia: this is a picture of
     # a sprayed plant, not a physical object. Anything with mass or contact
     # here would be six more candidates in every physics step for no gain.
+    # A wet patch on the soil plus a few droplets, translucent, static and
+    # visual-only. A sphere floating at the plant read as a beach ball; this
+    # reads as "this plant has been treated", which is what the picture has
+    # to say at the end of a run.
     MARKER_SDF = """<?xml version="1.0"?>
 <sdf version="1.6">
   <model name="{name}">
     <static>true</static>
     <link name="link">
-      <visual name="visual">
-        <geometry><sphere><radius>{r}</radius></sphere></geometry>
+      <visual name="patch">
+        <pose>0 0 0.002 0 0 0</pose>
+        <geometry><cylinder><radius>{r}</radius><length>0.004</length></cylinder></geometry>
         <material>
-          <ambient>0.10 0.35 0.90 1</ambient>
-          <diffuse>0.20 0.55 1.00 1</diffuse>
+          <ambient>0.10 0.35 0.55 0.45</ambient>
+          <diffuse>0.25 0.65 0.95 0.45</diffuse>
+          <specular>0.3 0.3 0.3 1</specular>
+        </material>
+      </visual>
+      <visual name="mist_a">
+        <pose>0.02 0.01 0.070 0 0 0</pose>
+        <geometry><sphere><radius>0.032</radius></sphere></geometry>
+        <material>
+          <ambient>0.20 0.45 0.65 0.30</ambient>
+          <diffuse>0.35 0.75 1.00 0.30</diffuse>
+        </material>
+      </visual>
+      <visual name="mist_b">
+        <pose>-0.03 0.02 0.115 0 0 0</pose>
+        <geometry><sphere><radius>0.024</radius></sphere></geometry>
+        <material>
+          <ambient>0.20 0.45 0.65 0.25</ambient>
+          <diffuse>0.35 0.75 1.00 0.25</diffuse>
+        </material>
+      </visual>
+      <visual name="mist_c">
+        <pose>0.01 -0.03 0.155 0 0 0</pose>
+        <geometry><sphere><radius>0.016</radius></sphere></geometry>
+        <material>
+          <ambient>0.20 0.45 0.65 0.20</ambient>
+          <diffuse>0.35 0.75 1.00 0.20</diffuse>
         </material>
       </visual>
     </link>
@@ -227,8 +307,14 @@ def main() -> None:
                 confirm_hits=d("confirm_hits", 3).value,
                 spray_time=d("spray_time", 3.0).value,
                 max_stems=d("max_stems", 3).value,
+                safety_distance=d("safety_distance", 0.35).value,
+                blocked_timeout=d("blocked_timeout", 15.0).value,
             )
-            self.marker_radius = d("marker_radius", 0.06).value
+            # Half-angle of the arc the safety stop watches, each side of
+            # straight ahead. Wide enough to cover the body, narrow enough
+            # that a wall the robot is walking PAST does not stop it.
+            self.safety_arc = float(d("safety_arc_deg", 35.0).value)
+            self.marker_radius = d("marker_radius", 0.11).value
             self.spawn_markers = d("spawn_markers", True).value
             self.world = d("world_frame", "world").value
             self.tf = Buffer()
@@ -238,6 +324,10 @@ def main() -> None:
             self.pub_spray = self.create_publisher(Bool, "/spray", 10)
             self.pub_state = self.create_publisher(String, "/mission/state", 10)
             self.create_subscription(PointStamped, "/stem/position", self.on_stem, 10)
+            # Sensor QoS: scans are best-effort by convention, and a reliable
+            # subscriber silently receives nothing from a best-effort talker.
+            self.create_subscription(LaserScan, "/scan", self.on_scan,
+                                     qos_profile_sensor_data)
             self.spawn_cli = self.create_client(SpawnEntity, "/spawn_entity")
             self.prev_state = self.logic.state
             self.n_marker = 0
@@ -284,9 +374,21 @@ def main() -> None:
             req.xml = MARKER_SDF.format(name=name, r=self.marker_radius)
             req.initial_pose.position.x = float(x)
             req.initial_pose.position.y = float(y)
-            req.initial_pose.position.z = float(self.marker_radius)
+            req.initial_pose.position.z = 0.0     # the patch sits ON the soil
             req.reference_frame = "world"
             self.spawn_cli.call_async(req)      # fire and forget, on purpose
+
+        def on_scan(self, msg: LaserScan) -> None:
+            """Closest valid return inside the forward arc."""
+            half = math.radians(self.safety_arc)
+            closest = float("inf")
+            for i, r in enumerate(msg.ranges):
+                if not (msg.range_min < r < msg.range_max) or math.isinf(r):
+                    continue                    # no return, or out of spec
+                a = msg.angle_min + i * msg.angle_increment
+                if abs(wrap(a)) <= half:
+                    closest = min(closest, r)
+            self.logic.set_obstacle(closest, self.now_s())
 
         def on_timer(self) -> None:
             p = self.pose()

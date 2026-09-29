@@ -25,3 +25,7 @@ desktop.ini
 # (coxa.stl, femur.stl, tibia.stl, body.stl). A filename containing a space
 # breaks package:// resolution, so the originals must never be referenced
 # even though they are stored.
+
+# setup.py backups written by the entry-point installer
+*.bak
+*.bak[0-9]
