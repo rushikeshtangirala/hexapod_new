@@ -156,7 +156,8 @@ def detector_defaults(detector_path: str) -> dict:
     src = open(detector_path).read()
     out = {}
     for key in ("camera_height", "camera_x", "min_area_px", "min_aspect",
-                "h_min", "h_max", "s_min", "v_min"):
+                "h_min", "h_max", "s_min", "v_min",
+                "target_base_height", "target_radius"):
         m = re.search(rf'declare_parameter\("{key}",\s*([-\d.]+)\)', src)
         if m:
             out[key] = float(m.group(1))
@@ -374,6 +375,62 @@ def plant_footprints(path: str):
     return out
 
 
+
+# Top of the soil bed. Anything below this is buried and the renderer never
+# shows it, so it must not contribute to the silhouette. Leaving it in was
+# what made the first version of this check disagree with reality: the weed's
+# rosette discs stand nearly upright and reach 0.023 m BELOW the surface.
+Z_SOIL = 0.015
+
+
+def bbox_uv(pts, stem_xy, dist, pitch, cam_x, cam_h, K):
+    """Image bounding box of the visible points: (umin, vmin, umax, vmax)."""
+    us, vs = [], []
+    for (wx, wy, wz) in pts:
+        if wz < Z_SOIL:
+            continue
+        bx, by, bz = wx - stem_xy[0] + dist, wy - stem_xy[1], wz
+        dx, dy, dz = bx - cam_x, by, bz - cam_h
+        cxv = math.cos(pitch) * dx - math.sin(pitch) * dz
+        cyv = dy
+        czv = math.sin(pitch) * dx + math.cos(pitch) * dz
+        xo, yo, zo = -cyv, -czv, cxv
+        if zo <= 1e-6:
+            continue
+        u = K["fx"] * xo / zo + K["cx"]
+        v = K["fy"] * yo / zo + K["cy"]
+        if 0 <= u < K["w"] and 0 <= v < K["h"]:
+            us.append(u)
+            vs.append(v)
+    if len(us) < 3:
+        return None
+    return (min(us), min(vs), max(us), max(vs))
+
+
+def solver_ground_point(u, v, pitch, cam_x, cam_h, K, z_base, radius):
+    """Exactly what stem_detector.ground_point() computes, for checking."""
+    rx = (u - K["cx"]) / K["fx"]
+    ry = (v - K["cy"]) / K["fy"]
+    cxv, cyv, czv = 1.0, -rx, -ry
+    bx = math.cos(pitch) * cxv + math.sin(pitch) * czv
+    by = cyv
+    bz = -math.sin(pitch) * cxv + math.cos(pitch) * czv
+    if bz > -1e-6:
+        return None
+    h = cam_h - z_base
+    if h <= 0:
+        return None
+    t = h / (-bz)
+    gx, gy = cam_x + t * bx, t * by
+    if radius > 0:
+        dx, dy = gx - cam_x, gy
+        d = math.hypot(dx, dy)
+        if d > 1e-6:
+            gx += dx / d * radius
+            gy += dy / d * radius
+    return (gx, gy)
+
+
 # ---------------------------------------------------------------------------
 def main() -> int:
     ap = argparse.ArgumentParser()
@@ -543,8 +600,46 @@ def main() -> int:
     check(ng <= 0.30, "the ground at the 0.30 m spray standoff is in frame",
           f"nearest visible ground is {ng:.2f} m from base_link")
 
-    # ------------------------------------------------------- 3. route clearance
-    print("\n3. ROUTE: does the robot drive over anything?")
+    # --------------------------------------------------------- 3. range accuracy
+    print("\n3. RANGE: does the solver put the weed where the weed is?")
+    zb = p.get("target_base_height", 0.0)
+    rad = p.get("target_radius", 0.0)
+    print(f"        solving for the plane z = {zb:.3f} m, "
+          f"plant radius {rad:.3f} m")
+    print()
+    print("        true range   estimated   error     (error is bias, not noise:")
+    print("        (m)          (m)         (cm)       nothing here is random)")
+    print("        " + "-" * 60)
+    rng_bad = []
+    for d in (0.60, 1.00, 1.50, 2.00, 2.50, 3.00):
+        bb = bbox_uv(pts, stem_xy, d, pitch, cam_x, cam_h, K)
+        if bb is None:
+            print(f"        {d:5.2f}          not visible")
+            continue
+        umin, vmin, umax, vmax = bb
+        if vmax >= K["h"] - 2:
+            print(f"        {d:5.2f}          base below the frame, "
+                  f"no position published")
+            continue
+        g = solver_ground_point((umin + umax) / 2.0, vmax,
+                                pitch, cam_x, cam_h, K, zb, rad)
+        if g is None:
+            print(f"        {d:5.2f}          ray never reaches the plane")
+            continue
+        err = math.hypot(g[0] - d, g[1])
+        rng_bad.append((d, err))
+        print(f"        {d:5.2f}        {g[0]:7.2f}     {err*100:6.1f}")
+    print()
+    if rng_bad:
+        worst = max(e for _, e in rng_bad)
+        check(worst < 0.10,
+              "range error under 10 cm at every distance the mission uses",
+              f"worst is {worst*100:.1f} cm"
+              + ("   <-- the solver's ground plane is wrong; every target lands "
+                 "past the plant" if worst >= 0.10 else ""))
+
+    # ------------------------------------------------------- 4. route clearance
+    print("\n4. ROUTE: does the robot drive over anything?")
     route = route_from_launch(args.launch)
     if not route:
         warn("no patrol_waypoints in the launch file", "nothing to check")
@@ -572,7 +667,7 @@ def main() -> int:
 
     # ----------------------------------------------------------------- sweep
     if args.sweep:
-        print("\n3. SWEEP: which camera pitch sees the plants AND the standoff?")
+        print("\n5. SWEEP: which camera pitch sees the plants AND the standoff?")
         print("        pitch   near ground   full plant   worst aspect   worst")
         print("        (deg)   (m)           to (m)       0.6-3.0 m      area")
         print("        " + "-" * 64)

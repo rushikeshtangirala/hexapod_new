@@ -160,6 +160,31 @@ class StemDetector(Node):
         # 0.120 plus the foot sphere radius 0.012. The camera sits at cam_z
         # of zero, so it is at base_link height either way.
         self.declare_parameter("camera_height", 0.132)
+
+        # THE GROUND PLANE IS NOT AT THE PLANT'S FOOT.
+        #
+        # ground_point() solves for where the ray meets z = 0, on the
+        # assumption that the bottom of the blob is where the plant touches
+        # the soil. It is not. The lowest green on these weeds is the rosette,
+        # a ring of leaf discs sitting 0.020 m up, and at a shallow depression
+        # angle a couple of centimetres of height becomes a great deal of
+        # range:
+        #
+        #     true 0.6 m -> estimated 0.58 m   (2 cm out)
+        #     true 1.5 m -> estimated 1.64 m   (14 cm)
+        #     true 2.0 m -> estimated 2.23 m   (23 cm)
+        #     true 3.0 m -> estimated 3.41 m   (41 cm)
+        #
+        # Always BEYOND the plant, always worse with distance. That is the
+        # spray landing in bare soil past the weed.
+        #
+        # Solving for z = target_base_height instead removes the whole
+        # range-dependent term. What is left is a constant offset, because the
+        # lowest visible pixel is the near EDGE of the rosette rather than its
+        # centre, so target_radius pushes the estimate back along the viewing
+        # ray by the plant's own radius.
+        self.declare_parameter("target_base_height", 0.020)
+        self.declare_parameter("target_radius", 0.070)
         self.declare_parameter("camera_x", 0.15635)
 
         self.declare_parameter("publish_debug", True)
@@ -242,9 +267,22 @@ class StemDetector(Node):
         if bz > -1e-6:
             return None
 
-        h = float(self.p("camera_height"))
+        h = float(self.p("camera_height")) - float(self.p("target_base_height"))
+        if h <= 0.0:
+            return None
         t = h / (-bz)
-        return (float(self.p("camera_x")) + t * bx, t * by)
+        camx = float(self.p("camera_x"))
+        gx, gy = camx + t * bx, t * by
+
+        # from the near edge of the plant to its centre, along the ray
+        r = float(self.p("target_radius"))
+        if r > 0.0:
+            dx, dy = gx - camx, gy
+            d = math.hypot(dx, dy)
+            if d > 1e-6:
+                gx += dx / d * r
+                gy += dy / d * r
+        return (gx, gy)
 
     # ----------------------------------------------------------------------
     def on_image(self, msg: Image) -> None:
