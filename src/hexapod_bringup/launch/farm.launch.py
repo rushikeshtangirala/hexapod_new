@@ -181,27 +181,23 @@ def generate_launch_description() -> LaunchDescription:
                     # No controller can fix that: the gap simply was not there
                     # until the rows were widened.
                     "patrol_waypoints": [
-                        # out along the near shoulder ...
+                        # ONE PASS. There was a return leg here, out along one
+                        # shoulder and back along the other, and it existed for
+                        # exactly one reason: with a 60 degree lens a weed
+                        # 0.65 m to the side left the frame while the robot was
+                        # still 1.1 m short of it, so a single pass caught only
+                        # about half of them.
+                        #
+                        # The lens is 90 degrees now. The weed stays in view
+                        # until the robot is 0.65 m away, which is inside the
+                        # nozzle's reach, so every weed is seen and treated on
+                        # the way past. The second leg was compensating for the
+                        # camera, and doubled the run for nothing.
                         0.80, 0.51,
                         1.60, 0.51,
                         2.40, 0.51,
                         3.20, 0.51,
-                        4.50, 0.51,
-                        # ... turn clear of the last weed, which sits at
-                        # x = 3.75. Turning at 4.20 cut the corner and put a
-                        # foot 0.29 m from it; 4.50 keeps 0.36 m.
-                        4.50, -0.51,
-                        # ... and back along the far shoulder. The return leg
-                        # is not padding: from one side a weed on the far side
-                        # of the row leaves the 60 degree field of view before
-                        # the robot draws level with it, so a single pass
-                        # treats about half of them. Two passes, opposite
-                        # shoulders, is what a real machine does and it is
-                        # what makes the coverage complete.
-                        3.20, -0.51,
-                        2.40, -0.51,
-                        1.60, -0.51,
-                        0.80, -0.51,
+                        4.20, 0.51,
                     ],
                     "waypoint_tol": 0.25,
                     # The side nozzle's throw. The robot stays on the lane and

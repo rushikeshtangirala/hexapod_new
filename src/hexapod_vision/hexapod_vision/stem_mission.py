@@ -134,8 +134,37 @@ class MissionLogic:
         self.state = "PATROL" if self.waypoints else "SEARCH"
         self.sprayed: list[tuple[float, float]] = []
         self.target: tuple[float, float] | None = None
-        self.candidate: tuple[float, float] | None = None
-        self.hits = 0
+        # ONE CONFIRMATION COUNTER PER PLANT.
+        #
+        # This was a single (candidate, hits) pair, which works only while the
+        # frame reports one weed. The detector now reports every qualifying
+        # blob, so consecutive calls are DIFFERENT plants, each one resetting
+        # the candidate the previous one had just set. The count never reached
+        # three and the robot locked nothing until a single weed was the only
+        # thing left in view.
+        #
+        # Each entry is [x, y, hits, last_seen]. A detection joins the entry it
+        # is within same_stem_radius of, or starts a new one.
+        self.cands: list[list] = []
+
+        # Confirmed, untreated weeds, in world coordinates. A plant enters this
+        # list once and stays until it is sprayed.
+        #
+        # The mission used to hold ONE target and drop every other detection
+        # until that one was dealt with. In a row of weeds that loses plants:
+        # while the robot was steering back onto the lane after a spray its
+        # heading swung, the next weed fell outside the frame, a further one
+        # got locked instead, and when the missed weed came back into view it
+        # was discarded because a target was already held. It was then driven
+        # past untreated.
+        #
+        # A boom sprayer does not have one target. It knows where the weeds are
+        # and fires at whichever comes within reach. This list is that
+        # knowledge, and it survives the plant leaving the frame.
+        self.known: list[list] = []
+        self.cand_ttl = 1.5          # seconds before an unrefreshed entry dies
+        self.px = 0.0                # last known robot position, from step()
+        self.py = 0.0
         self.t_state = 0.0          # time the current state started
         self.log: list[str] = []
 
@@ -163,8 +192,7 @@ class MissionLogic:
 
     def _start_search(self, now: float, msg: str) -> None:
         self.target = None
-        self.candidate = None
-        self.hits = 0
+        self.cands = []
         self.sweep_i = 0
         self.turned = 0.0
         self.last_yaw = None
@@ -179,8 +207,7 @@ class MissionLogic:
         at all, which keeps the old single-spot behaviour available.
         """
         self.target = None
-        self.candidate = None
-        self.hits = 0
+        self.cands = []
         if self.waypoints and self.wp_i < len(self.waypoints):
             self._set("PATROL", now, msg)
         else:
@@ -227,43 +254,58 @@ class MissionLogic:
     # -- input: one detection, already converted to WORLD frame --------------
     def on_detection(self, p: tuple[float, float], now: float) -> None:
         if self._is_sprayed(p):
-            return                              # reason 1 in the docstring
+            return                              # already treated, ignore
 
-        # ONE TARGET AT A TIME.
-        #
-        # This used to apply only while APPROACHing. Treating from the lane
-        # broke that: a weed 2 m up the row would come into view, clear the
-        # confirmation count, and REPLACE the target the robot was about to
-        # draw level with. The trace showed it locking the third weed while
-        # still short of the second, then the fourth while short of the third
-        # -- two sprays for four weeds, and no error anywhere.
-        #
-        # So a target, once locked, is only refined by detections of ITSELF.
-        # Everything else waits.
-        if self.target is not None:
-            if math.dist(p, self.target) < self.same_r:
-                # refine: low-pass so one noisy frame cannot jerk the target
+        # refine a known plant we are looking at again
+        for k in self.known:
+            if math.dist(p, (k[0], k[1])) < self.same_r:
                 a = 0.3
-                self.target = (self.target[0] + a * (p[0] - self.target[0]),
-                               self.target[1] + a * (p[1] - self.target[1]))
-            return                              # reason 2: other stems ignored
+                k[0] += a * (p[0] - k[0])
+                k[1] += a * (p[1] - k[1])
+                if self.target is not None and \
+                        math.dist((k[0], k[1]), self.target) < self.same_r:
+                    self.target = (k[0], k[1])
+                return
 
-        if self.state in ("SEARCH", "PATROL"):
-            if self.candidate and math.dist(p, self.candidate) < self.same_r:
-                self.hits += 1
-            else:
-                self.candidate, self.hits = p, 1
-            if self.hits >= self.confirm_hits:
-                self.target = p
-                if self.treat_from_lane:
-                    self.log.append(
-                        f"[{now:7.1f}s] PATROL   weed at "
-                        f"({p[0]:.2f}, {p[1]:.2f}) locked, treating in passing")
-                    self.candidate = None
-                    self.hits = 0
-                else:
-                    self._set("APPROACH", now,
-                              f"target locked at world ({p[0]:.2f}, {p[1]:.2f})")
+        if self.state in ("SPRAY", "DONE"):
+            return
+
+        # confirmation, one counter per plant
+        self.cands = [c for c in self.cands if now - c[3] <= self.cand_ttl]
+        for c in self.cands:
+            if math.dist(p, (c[0], c[1])) < self.same_r:
+                a = 0.3
+                c[0] += a * (p[0] - c[0])
+                c[1] += a * (p[1] - c[1])
+                c[2] += 1
+                c[3] = now
+                break
+        else:
+            self.cands.append([p[0], p[1], 1, now])
+
+        # promote anything confirmed into the known list
+        for c in list(self.cands):
+            if c[2] < self.confirm_hits:
+                continue
+            q = (c[0], c[1])
+            if self._is_sprayed(q):
+                continue
+            if any(math.dist(q, (k[0], k[1])) < self.same_r for k in self.known):
+                continue
+            self.known.append([c[0], c[1]])
+            self.log.append(
+                f"[{now:7.1f}s] {self.state:8s} weed {len(self.known)} found at "
+                f"({c[0]:.2f}, {c[1]:.2f})")
+
+        # Without a route there is no "treat in passing", so the old
+        # drive-at-the-nearest-one behaviour still applies.
+        if not self.treat_from_lane and self.target is None:
+            live = [k for k in self.known if not self._is_sprayed((k[0], k[1]))]
+            if live:
+                k = min(live, key=lambda k: math.dist((k[0], k[1]), (self.px, self.py)))
+                self.target = (k[0], k[1])
+                self._set("APPROACH", now,
+                          f"target locked at world ({k[0]:.2f}, {k[1]:.2f})")
 
     # -- input: closest range in the forward arc, metres ---------------------
     def set_obstacle(self, distance: float, now: float) -> None:
@@ -281,6 +323,7 @@ class MissionLogic:
 
     # -- control step: robot pose in, (vx, wz, spray) out --------------------
     def step(self, x: float, y: float, yaw: float, now: float):
+        self.px, self.py = x, y
         if self.state == "PATROL":
             if self.wp_i >= len(self.waypoints):
                 self._set("DONE", now,
@@ -294,27 +337,18 @@ class MissionLogic:
             # back for it. Coverage is the route's job; if a weed is missed
             # the next pass gets it, which is exactly how the real machines
             # behave.
-            if self.treat_from_lane and self.target is not None:
-                td = math.hypot(self.target[0] - x, self.target[1] - y)
-                if td <= self.spray_reach:
-                    self._set("SPRAY", now,
-                              f"level with the weed, {td:.2f} m to the side")
-                    return 0.0, 0.0, True
-                ahead = ((self.target[0] - x) * math.cos(yaw)
-                         + (self.target[1] - y) * math.sin(yaw))
-                if ahead < -0.20:
-                    self.log.append(
-                        f"[{now:7.1f}s] PATROL   weed at "
-                        f"({self.target[0]:.2f}, {self.target[1]:.2f}) passed "
-                        f"out of reach, leaving it")
-                    # NOT added to self.sprayed: it has not been treated,
-                    # and recording it here would both inflate the count
-                    # towards max_stems and stop the return leg from ever
-                    # picking it up. Dropping the lock is enough; a weed
-                    # behind the robot is out of the camera's view anyway.
-                    self.target = None
-                    self.candidate = None
-                    self.hits = 0
+            if self.treat_from_lane:
+                live = [k for k in self.known
+                        if not self._is_sprayed((k[0], k[1]))]
+                if live:
+                    k = min(live, key=lambda k: math.hypot(k[0] - x, k[1] - y))
+                    td = math.hypot(k[0] - x, k[1] - y)
+                    if td <= self.spray_reach:
+                        self.target = (k[0], k[1])
+                        self._set("SPRAY", now,
+                                  f"level with weed at ({k[0]:.2f}, {k[1]:.2f}), "
+                                  f"{td:.2f} m to the side")
+                        return 0.0, 0.0, True
             if dist <= self.waypoint_tol:
                 self.wp_i += 1
                 if self.wp_i >= len(self.waypoints):

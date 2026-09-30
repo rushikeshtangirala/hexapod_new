@@ -29,3 +29,6 @@ desktop.ini
 # setup.py backups written by the entry-point installer
 *.bak
 *.bak[0-9]
+
+# stale git lock files moved aside when the sandbox could not delete them
+.git/_stale/

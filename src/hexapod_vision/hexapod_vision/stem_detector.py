@@ -185,6 +185,10 @@ class StemDetector(Node):
         # ray by the plant's own radius.
         self.declare_parameter("target_base_height", 0.020)
         self.declare_parameter("target_radius", 0.070)
+
+        # How many blobs a single frame may report. More than a
+        # handful is noise, not plants.
+        self.declare_parameter("max_reported", 5)
         self.declare_parameter("camera_x", 0.15635)
 
         self.declare_parameter("publish_debug", True)
@@ -310,8 +314,20 @@ class StemDetector(Node):
         contours, _ = cv2.findContours(
             mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
-        best = None
-        best_area = 0.0
+        # EVERY qualifying blob, largest first, not just the largest.
+        #
+        # Publishing only the biggest one looks harmless because the biggest is
+        # the nearest, which is the one you want to treat. It stops being
+        # harmless the moment that plant has already been treated: the mission
+        # discards detections of a weed it has sprayed, but the sprayed weed
+        # goes on being the largest blob in the frame and masks the next one
+        # behind it. The robot then walks past an untreated weed while staring
+        # straight at it.
+        #
+        # So the frame reports all of them and the mission decides. The largest
+        # still drives /stem/detected, /stem/bearing and the debug overlay,
+        # because those are about "what is the robot looking at".
+        qualifying = []
         for c in contours:
             area = cv2.contourArea(c)
             if area < float(self.p("min_area_px")):
@@ -321,13 +337,10 @@ class StemDetector(Node):
                 continue
             if hh / float(w) < float(self.p("min_aspect")):
                 continue
-            # Largest qualifying blob wins. With several stems in frame that
-            # is the nearest one, since apparent size falls with range. That
-            # is the behaviour the approach controller wants and it comes out
-            # of the geometry for free.
-            if area > best_area:
-                best_area = area
-                best = (x, y, w, hh)
+            qualifying.append((area, (x, y, w, hh)))
+        qualifying.sort(key=lambda a: -a[0])
+        best = qualifying[0][1] if qualifying else None
+        best_area = qualifying[0][0] if qualifying else 0.0
 
         detected = best is not None
         self.pub_detected.publish(Bool(data=detected))
@@ -380,11 +393,18 @@ class StemDetector(Node):
             base_visible = v_base < (h_img - 2)
             gp = self.ground_point(u_centre, v_base) if base_visible else None
 
-            if gp is not None:
+            # one message per qualifying blob, nearest first
+            for _, (bx0, by0, bw, bh) in qualifying[:int(self.p("max_reported"))]:
+                vb = by0 + bh
+                if vb >= (h_img - 2):
+                    continue
+                g = self.ground_point(bx0 + bw / 2.0, vb)
+                if g is None:
+                    continue
                 pt = PointStamped()
                 pt.header.stamp = msg.header.stamp
                 pt.header.frame_id = "base_link"
-                pt.point.x, pt.point.y, pt.point.z = gp[0], gp[1], 0.0
+                pt.point.x, pt.point.y, pt.point.z = g[0], g[1], 0.0
                 self.pub_position.publish(pt)
 
             # Throttled, so it is readable rather than a wall of text at

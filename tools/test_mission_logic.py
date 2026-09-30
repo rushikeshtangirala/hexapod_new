@@ -234,7 +234,7 @@ def test_full_run_against_a_fake_field() -> None:
             cx = bx - 0.156                       # camera sits forward of base
             if cx < 0.11 or cx > 3.6:             # range window
                 continue
-            if abs(math.atan2(by, cx)) > math.radians(30):   # 60 deg FOV
+            if abs(math.atan2(by, cx)) > math.radians(45):   # 90 deg FOV
                 continue
             d = math.hypot(bx, by)
             if best is None or d < best[0]:
@@ -276,24 +276,25 @@ def _drive(m, stems, x=0.0, y=0.0, yaw=0.0, t_max=900.0, dt=0.1, seed=7):
     while t < t_max and m.state != "DONE":
         for s in stems:
             closest[s] = min(closest[s], math.dist((x, y), s))
-        best = None
+        # every stem in view, nearest first, matching the detector which
+        # now reports all qualifying blobs rather than only the largest
+        visible = []
         for s in stems:
             bx = (s[0] - x) * math.cos(yaw) + (s[1] - y) * math.sin(yaw)
             by = -(s[0] - x) * math.sin(yaw) + (s[1] - y) * math.cos(yaw)
             cx = bx - 0.156
             if cx < 0.11 or cx > 3.6:
                 continue
-            if abs(math.atan2(by, cx)) > math.radians(30):
+            if abs(math.atan2(by, cx)) > math.radians(45):
                 continue
-            d = math.hypot(bx, by)
-            if best is None or d < best[0]:
-                best = (d, bx, by)
-        if best and int(t * 10) % 2 == 0:
-            _, bx, by = best
-            bx += random.gauss(0, 0.01)
-            by += random.gauss(0, 0.01)
-            m.on_detection((x + bx * math.cos(yaw) - by * math.sin(yaw),
-                            y + bx * math.sin(yaw) + by * math.cos(yaw)), t)
+            visible.append((math.hypot(bx, by), bx, by))
+        visible.sort()
+        if visible and int(t * 10) % 2 == 0:
+            for _, bx, by in visible[:5]:
+                bx += random.gauss(0, 0.01)
+                by += random.gauss(0, 0.01)
+                m.on_detection((x + bx * math.cos(yaw) - by * math.sin(yaw),
+                                y + bx * math.sin(yaw) + by * math.cos(yaw)), t)
         vx, wz, _ = m.step(x, y, yaw, t)
         yaw += wz * dt
         x += vx * math.cos(yaw) * dt
@@ -332,7 +333,7 @@ def test_patrol_sprays_the_whole_field() -> None:
     print("\n10. Patrol finds and sprays every weed in the field")
     # the offset lane and the geometric standoff, exactly as farm.launch.py
     # sets them. See the comment there for where 0.45 comes from.
-    route = [(0.8,0.51),(1.6,0.51),(2.4,0.51),(3.2,0.51),(4.50,0.51),(4.50,-0.51),(3.2,-0.51),(2.4,-0.51),(1.6,-0.51),(0.8,-0.51)]
+    route = [(0.8, 0.51), (1.6, 0.51), (2.4, 0.51), (3.2, 0.51), (4.2, 0.51)]
     weeds = [(1.05, 0.03), (1.95, -0.10), (2.85, 0.09), (3.75, -0.05)]
 
     m = MissionLogic(max_stems=4, standoff=0.45, spray_reach=0.70,
