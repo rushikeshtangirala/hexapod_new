@@ -157,7 +157,7 @@ def detector_defaults(detector_path: str) -> dict:
     out = {}
     for key in ("camera_height", "camera_x", "min_area_px", "min_aspect",
                 "h_min", "h_max", "s_min", "v_min",
-                "target_base_height", "target_radius"):
+                "target_base_height", "target_radius", "merge_px", "open_px"):
         m = re.search(rf'declare_parameter\("{key}",\s*([-\d.]+)\)', src)
         if m:
             out[key] = float(m.group(1))
@@ -431,6 +431,59 @@ def solver_ground_point(u, v, pitch, cam_x, cam_h, K, z_base, radius):
     return (gx, gy)
 
 
+
+OPEN_PX = 3.0            # the MORPH_OPEN ellipse in stem_detector.on_image
+
+
+def v_interval(vis, stem_xy, dist, pitch, cam_x, cam_h, K):
+    """Vertical extent of one visual in the image, or None."""
+    vs = []
+    for (wx, wy, wz) in cylinder_points(vis):
+        if wz < Z_SOIL:
+            continue
+        bx, by, bz = wx - stem_xy[0] + dist, wy - stem_xy[1], wz
+        dx, dy, dz = bx - cam_x, by, bz - cam_h
+        cxv = math.cos(pitch) * dx - math.sin(pitch) * dz
+        czv = math.sin(pitch) * dx + math.cos(pitch) * dz
+        xo, yo, zo = -dy, -czv, cxv
+        if zo <= 1e-6:
+            continue
+        v = K["fy"] * yo / zo + K["cy"]
+        if 0 <= v < K["h"]:
+            vs.append(v)
+    return (min(vs), max(vs)) if len(vs) >= 2 else None
+
+
+def largest_vertical_gap(parts, stem_xy, dist, pitch, cam_x, cam_h, K,
+                         drop_stem: bool):
+    """
+    Biggest vertical gap, in pixels, between the plant's surviving pieces.
+
+    This is what the merging close has to bridge once the opening has eaten
+    the stem. Without the stem the plant is a rosette and some flower discs
+    with clear air between them, and each piece on its own is wider than it
+    is tall.
+    """
+    spans = []
+    for v in parts:
+        if drop_stem and v["name"].endswith("_stem"):
+            continue
+        iv = v_interval(v, stem_xy, dist, pitch, cam_x, cam_h, K)
+        if iv:
+            spans.append(iv)
+    if len(spans) < 2:
+        return 0.0
+    spans.sort()
+    merged = [list(spans[0])]
+    for a, b in spans[1:]:
+        if a <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    return max((merged[i + 1][0] - merged[i][1]
+                for i in range(len(merged) - 1)), default=0.0)
+
+
 # ---------------------------------------------------------------------------
 def main() -> int:
     ap = argparse.ArgumentParser()
@@ -599,6 +652,37 @@ def main() -> int:
     ng = near_ground(pitch, cam_x, cam_h, K)
     check(ng <= 0.30, "the ground at the 0.30 m spray standoff is in frame",
           f"nearest visible ground is {ng:.2f} m from base_link")
+
+    # ------------------------------------------- 2b. does the plant stay one blob
+    print("\n2b. MORPHOLOGY: is the plant still ONE contour after filtering?")
+    merge_px = p.get("merge_px", 0.0)
+    stem_w_at = lambda d: 2.0 * stem["r"] * K["fx"] / d
+    d_stem = 2.0 * stem["r"] * K["fx"] / OPEN_PX
+    print(f"        stem is {2*stem['r']*1000:.0f} mm; the {OPEN_PX:.0f} px opening "
+          f"erases it beyond {d_stem:.2f} m")
+    print(f"        merging close kernel is {merge_px:.0f} px")
+    print()
+    print("        range   stem px   survives?   gap to bridge   bridged?")
+    print("        " + "-" * 56)
+    morph_bad = []
+    for d in (0.60, 1.00, 1.50, 2.00, 2.50, 3.00):
+        sw = stem_w_at(d)
+        alive = sw >= OPEN_PX
+        gap = largest_vertical_gap(parts, stem_xy, d, pitch, cam_x, cam_h, K,
+                                   drop_stem=not alive)
+        ok = alive or gap <= merge_px
+        if not ok:
+            morph_bad.append((d, gap))
+        print(f"        {d:4.2f}   {sw:7.1f}   {'yes' if alive else 'NO ':>9s}   "
+              f"{gap:13.1f}   {'yes' if ok else 'NO'}")
+    print()
+    check(not morph_bad,
+          "the plant survives as one contour across the search band",
+          "" if not morph_bad else
+          "fragments at " + ", ".join(f"{d:.2f} m (gap {g:.0f} px)"
+                                      for d, g in morph_bad)
+          + ". Each piece is wider than it is tall, so the aspect gate "
+            "discards a plant in plain view.")
 
     # --------------------------------------------------------- 3. range accuracy
     print("\n3. RANGE: does the solver put the weed where the weed is?")

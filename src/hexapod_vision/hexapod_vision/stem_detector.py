@@ -189,6 +189,10 @@ class StemDetector(Node):
         # How many blobs a single frame may report. More than a
         # handful is noise, not plants.
         self.declare_parameter("max_reported", 5)
+
+        # Kernel that reconnects a plant the opening broke apart.
+        # See the note beside the morphology in on_image().
+        self.declare_parameter("merge_px", 11)
         self.declare_parameter("camera_x", 0.15635)
 
         self.declare_parameter("publish_debug", True)
@@ -310,6 +314,30 @@ class StemDetector(Node):
         k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k)
+
+        # PUT THE PLANT BACK TOGETHER.
+        #
+        # The opening above deletes anything thinner than about three pixels.
+        # That is what it is for, and on a narrow lens it is harmless. On a
+        # wide one it removes the plant's own stem: 20 mm of stem is 3.7 px at
+        # 3 m through a 60 degree lens, but only 1.5 px through a 110 degree
+        # one.
+        #
+        # Lose the stem and the weed stops being one tall object. It becomes a
+        # wide rosette near the ground and a couple of small flower discs
+        # above it, none of which passes a height/width test, so a plant in
+        # plain view is discarded. That is exactly what happened when the lens
+        # was widened, and it produced zero detections with nothing in the
+        # logs to say why.
+        #
+        # A second closing with a kernel a few pixels wider than the gaps
+        # bridges the fragments back into one contour. The weeds are 0.9 m
+        # apart, which is 67 px at 3 m, so there is no danger of welding two
+        # plants together.
+        m_px = int(self.p("merge_px"))
+        if m_px > 1:
+            km = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (m_px, m_px))
+            mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, km)
 
         contours, _ = cv2.findContours(
             mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
