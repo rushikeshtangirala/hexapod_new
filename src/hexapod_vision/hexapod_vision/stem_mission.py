@@ -162,6 +162,19 @@ class MissionLogic:
         # and fires at whichever comes within reach. This list is that
         # knowledge, and it survives the plant leaving the frame.
         self.known: list[list] = []
+
+        # COVERAGE. Reaching the last waypoint is not the same as finishing
+        # the job. If a weed was found but never came inside the nozzle's
+        # reach -- the robot was steering, or it sat further off the lane than
+        # the others -- the route would simply end with that plant untreated
+        # and the mission would report success.
+        #
+        # So the end of the route is a checkpoint, not the finish. Any weed
+        # still on the books gets a waypoint of its own, offset to the lane
+        # side so the robot draws level with it without standing on it.
+        self.sweep_offset = 0.45
+        self.sweeps = 0
+        self.max_sweeps = 8
         self.cand_ttl = 1.5          # seconds before an unrefreshed entry dies
         self.px = 0.0                # last known robot position, from step()
         self.py = 0.0
@@ -233,6 +246,38 @@ class MissionLogic:
         lane_y = self.waypoints[self.wp_i][1]
         if abs(y - lane_y) > self.waypoint_tol:
             self.waypoints.insert(self.wp_i, (x, lane_y))
+
+    def _untreated(self):
+        return [k for k in self.known if not self._is_sprayed((k[0], k[1]))]
+
+    def _final_report(self) -> str:
+        left = len(self._untreated())
+        msg = (f"complete: {len(self.known)} weeds found, "
+               f"{len(self.sprayed)} treated")
+        return msg if left == 0 else msg + f", {left} NOT reached"
+
+    def _sweep_up(self, now: float) -> bool:
+        """
+        Add a waypoint for a weed the route never brought within reach.
+
+        Returns True if it queued one, in which case the mission carries on
+        rather than declaring itself finished.
+        """
+        live = self._untreated()
+        if not live or len(self.sprayed) >= self.max_stems:
+            return False
+        if self.sweeps >= self.max_sweeps:
+            return False                    # something is unreachable; stop
+        k = min(live, key=lambda k: math.dist((k[0], k[1]), (self.px, self.py)))
+        # approach from the side the route was already using, so the offset is
+        # a direction the clearance was worked out for
+        side = 1.0 if (self.waypoints and self.waypoints[-1][1] >= 0) else -1.0
+        self.waypoints.append((k[0], k[1] + side * self.sweep_offset))
+        self.sweeps += 1
+        self._set("PATROL", now,
+                  f"route done but weed at ({k[0]:.2f}, {k[1]:.2f}) is "
+                  f"untreated, going back for it")
+        return True
 
     def _drive_to(self, goal, x, y, yaw):
         """
@@ -326,8 +371,9 @@ class MissionLogic:
         self.px, self.py = x, y
         if self.state == "PATROL":
             if self.wp_i >= len(self.waypoints):
-                self._set("DONE", now,
-                          f"route complete, sprayed {len(self.sprayed)} stems")
+                if self._sweep_up(now):
+                    return 0.0, 0.0, False
+                self._set("DONE", now, self._final_report())
                 return 0.0, 0.0, False
             goal = self.waypoints[self.wp_i]
             vx, wz, dist, _ = self._drive_to(goal, x, y, yaw)
@@ -352,8 +398,9 @@ class MissionLogic:
             if dist <= self.waypoint_tol:
                 self.wp_i += 1
                 if self.wp_i >= len(self.waypoints):
-                    self._set("DONE", now,
-                              f"route complete, sprayed {len(self.sprayed)} stems")
+                    if self._sweep_up(now):
+                        return 0.0, 0.0, False
+                    self._set("DONE", now, self._final_report())
                     return 0.0, 0.0, False
                 self._set("PATROL", now,
                           f"waypoint {self.wp_i} of {len(self.waypoints)}: "

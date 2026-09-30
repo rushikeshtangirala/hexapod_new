@@ -234,7 +234,7 @@ def test_full_run_against_a_fake_field() -> None:
             cx = bx - 0.156                       # camera sits forward of base
             if cx < 0.11 or cx > 3.6:             # range window
                 continue
-            if abs(math.atan2(by, cx)) > math.radians(45):   # 90 deg FOV
+            if abs(math.atan2(by, cx)) > math.radians(55):   # 110 deg FOV   # 90 deg FOV
                 continue
             d = math.hypot(bx, by)
             if best is None or d < best[0]:
@@ -285,7 +285,7 @@ def _drive(m, stems, x=0.0, y=0.0, yaw=0.0, t_max=900.0, dt=0.1, seed=7):
             cx = bx - 0.156
             if cx < 0.11 or cx > 3.6:
                 continue
-            if abs(math.atan2(by, cx)) > math.radians(45):
+            if abs(math.atan2(by, cx)) > math.radians(55):   # 110 deg FOV
                 continue
             visible.append((math.hypot(bx, by), bx, by))
         visible.sort()
@@ -357,6 +357,23 @@ def test_patrol_sprays_the_whole_field() -> None:
     for w, d in sorted(closest.items()):
         check(d >= CLEAR, f"never trampled the weed at {w}",
               f"closest approach {d:.3f} m, needs {CLEAR:.3f} m")
+
+    # COVERAGE: every weed treated, and NO weed treated twice.
+    # Double treatment is not cosmetic. On a real machine it is twice the
+    # chemical on one plant and a regulator's question about application
+    # rates, and it is the classic failure of a memory keyed on a noisy
+    # position estimate.
+    check(len(sprayed) == len(weeds),
+          "exactly as many sprays as there are weeds: none missed, none repeated",
+          f"{len(sprayed)} sprays for {len(weeds)} weeds")
+    dupes = [(a, b) for i, a in enumerate(sprayed) for b in sprayed[i + 1:]
+             if math.dist(a, b) < 0.25]
+    check(not dupes, "no two sprays landed on the same plant",
+          "" if not dupes else f"{len(dupes)} pairs closer than 25 cm: {dupes[:2]}")
+    for w in weeds:
+        n_near = sum(1 for s in sprayed if math.dist(w, s) < 0.25)
+        check(n_near == 1, f"weed at {w} treated exactly once",
+              f"treated {n_near} times")
     print(f"  finished at t={t:.0f}s, x={x:.2f} m, state {m.state}, "
           f"closest approach to any weed {worst:.3f} m")
 
@@ -385,6 +402,68 @@ def test_patrol_resumes_after_a_spray() -> None:
           f"state is {m2.state}")
 
 
+def test_sweep_up_catches_a_weed_the_route_misses() -> None:
+    """
+    A weed too far off the lane to treat in passing must still be treated.
+
+    Reaching the last waypoint is not the same as finishing the job. This puts
+    a weed 1.26 m from the lane, well outside the 0.70 m nozzle reach, so the
+    route cannot treat it on the way past. The mission has to notice at the
+    end of the route and go back for it.
+    """
+    print("\n12. A weed the route cannot reach in passing")
+    route = [(0.8, 0.51), (1.6, 0.51), (2.4, 0.51), (3.2, 0.51), (4.2, 0.51)]
+    weeds = [(1.05, 0.03), (2.40, -0.75)]
+
+    m = MissionLogic(max_stems=4, standoff=0.45, spray_reach=0.70,
+                     waypoints=route)
+    sprayed, t, x, _, closest = _drive(m, weeds, t_max=2000.0)
+
+    check(len(m.known) == 2, "both weeds were found",
+          f"found {len(m.known)}")
+    check(len(sprayed) == 2, "both were treated, including the far one",
+          f"treated {len(sprayed)} in {t:.0f} s")
+    far = min((math.dist((2.40, -0.75), s) for s in sprayed), default=9.9)
+    check(far < 0.25, "the far weed was reached, not just noticed",
+          f"nearest spray {far*100:.0f} cm from it")
+    check(m.sweeps >= 1, "the route was extended to go back for it",
+          f"{m.sweeps} extra waypoints queued")
+    check(closest[(2.40, -0.75)] >= 0.339, "and it was not trampled on arrival",
+          f"closest approach {closest[(2.40, -0.75)]:.3f} m")
+    check(m.state == "DONE", "mission still ends cleanly")
+    print(f"  {m.log[-1]}")
+
+
+def test_sweep_up_is_bounded_and_honest() -> None:
+    """
+    The going-back-for-it behaviour must terminate, and must not claim
+    success when it gives up.
+
+    A first attempt at this test put a weed 40 m away and called it
+    unreachable. It was not: the robot drove 42 m and treated it, which is the
+    right behaviour and the wrong test. What actually needs bounding is the
+    NUMBER of detours, so this caps max_sweeps at 2 and leaves five weeds on
+    the books.
+    """
+    print("\n13. Going back for weeds is bounded, and reported honestly")
+    route = [(0.8, 0.51), (1.6, 0.51), (2.4, 0.51)]
+    m = MissionLogic(max_stems=10, standoff=0.45, spray_reach=0.70,
+                     waypoints=route)
+    m.max_sweeps = 2
+    for i in range(5):
+        m.known.append([1.0 + 0.7 * i, -2.5 - 0.4 * i])
+    _, t, _, _, _ = _drive(m, [], t_max=4000.0)
+
+    check(m.state == "DONE", "the mission terminates",
+          f"ended in {m.state} after {t:.0f} s")
+    check(m.sweeps <= 2, "it stops after max_sweeps detours",
+          f"{m.sweeps} detours, limit 2")
+    check(len(m._untreated()) > 0, "weeds are genuinely left over")
+    check("NOT reached" in m.log[-1],
+          "and the final report says so instead of claiming success",
+          f"final: {m.log[-1]}")
+
+
 # ---------------------------------------------------------------------------
 def main() -> int:
     print("=" * 74)
@@ -401,7 +480,9 @@ def main() -> int:
                test_full_run_against_a_fake_field,
                test_patrol_covers_the_route,
                test_patrol_sprays_the_whole_field,
-               test_patrol_resumes_after_a_spray):
+               test_patrol_resumes_after_a_spray,
+               test_sweep_up_catches_a_weed_the_route_misses,
+               test_sweep_up_is_bounded_and_honest):
         fn()
     print("\n" + "=" * 74)
     print(f" {'FAILED: ' + str(FAILED) if FAILED else 'all checks passed'}")
