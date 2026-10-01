@@ -1,0 +1,4 @@
+# stem_mission overrides for target:=yellow, on top of mission.yaml.
+stem_mission:
+  ros__parameters:
+    max_stems: 4             # four yellow weeds in this field

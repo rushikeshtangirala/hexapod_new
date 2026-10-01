@@ -1,0 +1,251 @@
+# farm.rviz : SLAM + perception view for farm.launch.py rviz:=true
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+    Property Tree Widget:
+      Expanded:
+        - /Global Options1
+        - /Map1
+        - /LaserScan1
+      Splitter Ratio: 0.5
+    Tree Height: 700
+  - Class: rviz_common/Views
+    Name: Views
+Visualization Manager:
+  Class: ""
+  Name: root
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Cell Size: 1
+      Plane Cell Count: 14
+      Color: 160; 160; 164
+      Alpha: 0.4
+      Reference Frame: <Fixed Frame>
+
+    # The map is the point of the SLAM demonstration, so it is first and it
+    # is drawn UNDER everything else: Draw Behind keeps the scan and the robot
+    # visible on top of it instead of being z-fought by a flat grid.
+    - Class: rviz_default_plugins/Map
+      Name: Map
+      Enabled: true
+      Topic:
+        Value: /map
+        Depth: 1
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+      Alpha: 0.7
+      Color Scheme: map
+      Draw Behind: true
+
+    # Sensor QoS. A Reliable subscriber receives NOTHING from a best-effort
+    # publisher, and gazebo_ros_ray_sensor publishes best effort: this one
+    # line is the difference between a live scan and an empty display.
+    - Class: rviz_default_plugins/LaserScan
+      Name: LaserScan
+      Enabled: true
+      Topic:
+        Value: /scan
+        Depth: 5
+        Durability Policy: Volatile
+        Reliability Policy: Best Effort
+      Size (m): 0.03
+      Style: Points
+      Color: 255; 85; 0
+      Color Transformer: FlatColor
+      Decay Time: 0
+
+    - Class: rviz_default_plugins/RobotModel
+      Name: RobotModel
+      Enabled: true
+      Description Topic:
+        Value: /robot_description
+        Depth: 1
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+      Alpha: 1
+      Visual Enabled: true
+      Collision Enabled: false
+
+    # Frames are filtered to the ones that mean something in a review: the
+    # map, the odometry source, the body and the two sensors. All 25 links
+    # at once is a hairball nobody can read from across a room.
+    - Class: rviz_default_plugins/TF
+      Name: TF
+      Enabled: true
+      Show Names: true
+      Show Axes: true
+      Show Arrows: false
+      Marker Scale: 0.3
+      Frame Timeout: 15
+      Filter (blacklist): ""
+      Filter (whitelist): ""
+      Frames:
+        All Enabled: false
+        map:
+          Value: true
+        world:
+          Value: true
+        odom:
+          Value: true
+        spray_nozzle_tip:
+          Value: true
+        base_link:
+          Value: true
+        camera_link:
+          Value: true
+        lidar_link:
+          Value: true
+
+    # What the robot actually sees, with the detector's own overlay: the
+    # magenta mask shows which pixels passed the hue test, the box shows what
+    # the shape filter chose, and the red cross is the single pixel handed to
+    # the ground-plane solver.
+    - Class: rviz_default_plugins/Image
+      Name: StemDetection
+      Enabled: true
+      Topic:
+        Value: /stem/debug_image
+        Depth: 2
+        Durability Policy: Volatile
+        Reliability Policy: Best Effort
+      Max Value: 1
+      Min Value: 0
+      Normalize Range: true
+
+    # WHAT THE CAMERA THINKS: this frame's weed detections, placed in 3D.
+    # Pink spheres at the flower heads, half a second of life each.
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Detections
+      Enabled: true
+      Topic:
+        Value: /stem/markers
+        Depth: 5
+        Durability Policy: Volatile
+        Reliability Policy: Reliable
+
+    # WHAT THE ROBOT REMEMBERS: the weed map in the map frame. Red cylinder =
+    # still to spray, blue = treated. Cylinder width is two sigma of the
+    # fused sightings, so it shrinks as the robot closes in.
+    - Class: rviz_default_plugins/MarkerArray
+      Name: WeedMap
+      Enabled: true
+      Topic:
+        Value: /weeds/markers
+        Depth: 5
+        Durability Policy: Volatile
+        Reliability Policy: Reliable
+
+    # The jet, nozzle to weed, while SPRAY lasts.
+    - Class: rviz_default_plugins/Marker
+      Name: SprayJet
+      Enabled: true
+      Topic:
+        Value: /spray/marker
+        Depth: 5
+        Durability Policy: Volatile
+        Reliability Policy: Reliable
+
+    # Two trails, the review's key picture. Green: /leg_odom drawn through
+    # map -> odom as it stood at each moment, i.e. where the robot BELIEVED
+    # it was (leg odometry corrected by SLAM). Yellow: Gazebo's ground truth.
+    # The gap between them is the localization error, visible live.
+    - Class: rviz_default_plugins/Odometry
+      Name: LegOdometry
+      Enabled: true
+      Topic:
+        Value: /leg_odom
+        Depth: 5
+        Durability Policy: Volatile
+        Reliability Policy: Reliable
+      Keep: 400
+      Position Tolerance: 0.05
+      Angle Tolerance: 0.3
+      Shape:
+        Value: Arrow
+        Color: 60; 220; 90
+        Shaft Length: 0.08
+        Shaft Radius: 0.008
+        Head Length: 0.03
+        Head Radius: 0.02
+    - Class: rviz_default_plugins/Odometry
+      Name: GroundTruth
+      Enabled: true
+      Topic:
+        Value: /odom
+        Depth: 5
+        Durability Policy: Volatile
+        Reliability Policy: Reliable
+      Keep: 400
+      Position Tolerance: 0.05
+      Angle Tolerance: 0.3
+      Shape:
+        Value: Arrow
+        Color: 250; 210; 40
+        Shaft Length: 0.08
+        Shaft Radius: 0.008
+        Head Length: 0.03
+        Head Radius: 0.02
+
+    # The raw camera, next to the detector's annotated view above.
+    - Class: rviz_default_plugins/Image
+      Name: Camera
+      Enabled: true
+      Topic:
+        Value: /camera/image_raw
+        Depth: 2
+        Durability Policy: Volatile
+        Reliability Policy: Best Effort
+      Max Value: 1
+      Min Value: 0
+      Normalize Range: true
+
+  Global Options:
+    Background Color: 48; 48; 48
+    Fixed Frame: map
+    Frame Rate: 20
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+    - Class: rviz_default_plugins/FocusCamera
+    - Class: rviz_default_plugins/Measure
+      Line color: 128; 128; 0
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Name: Current View
+      Distance: 6
+      Focal Point:
+        X: 1.5
+        Y: 0
+        Z: 0
+      Pitch: 0.75
+      Yaw: 0.6
+      Target Frame: <Fixed Frame>
+      Near Clip Distance: 0.01
+    Saved:
+      # Chase view: sits behind the robot and follows it. Better for showing
+      # the approach to a stem; the orbit view is better for the map.
+      - Class: rviz_default_plugins/Orbit
+        Name: FollowRobot
+        Distance: 1.6
+        Focal Point:
+          X: 0
+          Y: 0
+          Z: 0
+        Pitch: 0.45
+        Yaw: 3.14
+        Target Frame: base_link
+        Near Clip Distance: 0.01
+Window Geometry:
+  Height: 900
+  Width: 1500
+  Displays:
+    collapsed: false
+  Views:
+    collapsed: false
+  StemDetection:
+    collapsed: false
+  Camera:
+    collapsed: false

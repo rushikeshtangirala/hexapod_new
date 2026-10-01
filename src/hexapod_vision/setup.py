@@ -25,6 +25,7 @@ setup(
         "console_scripts": [
             "stem_detector = hexapod_vision.stem_detector:main",
             "stem_mission = hexapod_vision.stem_mission:main",
+            "weed_mapper = hexapod_vision.weed_mapper:main",
         ],
     },
 )

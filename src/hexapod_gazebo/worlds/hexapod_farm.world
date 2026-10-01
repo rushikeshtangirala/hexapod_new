@@ -3389,6 +3389,154 @@
             <specular>0.3 0.3 0.3 1</specular>
           </material>
         </visual>
+        <!-- SECOND RED WEED at (3.30, 0.05), a copy of the first shifted
+             0.90 m down the row. Midway between the yellow plants at
+             2.85 and 3.75, 0.46 m from the lane: inside the nozzle reach,
+             outside the 0.343 m the feet need. -->
+        <visual name="decoy2_stem">
+          <pose>3.3000 0.0500 0.150 0 0 0</pose>
+          <geometry><cylinder><radius>0.0100</radius><length>0.3000</length></cylinder></geometry>
+          <material>
+            <ambient>0.063 0.207 0.076 1.0</ambient>
+            <diffuse>0.140 0.460 0.170 1.0</diffuse>
+            <specular>0.06 0.06 0.06 1</specular>
+          </material>
+        </visual>
+        <visual name="decoy2_ros0">
+          <pose>3.3170 0.0890 0.020 0 1.30 1.163</pose>
+          <geometry><cylinder><radius>0.0450</radius><length>0.0060</length></cylinder></geometry>
+          <material>
+            <ambient>0.063 0.207 0.076 1.0</ambient>
+            <diffuse>0.140 0.460 0.170 1.0</diffuse>
+            <specular>0.06 0.06 0.06 1</specular>
+          </material>
+        </visual>
+        <visual name="decoy2_ros1">
+          <pose>3.2750 0.0840 0.020 0 1.30 2.210</pose>
+          <geometry><cylinder><radius>0.0450</radius><length>0.0060</length></cylinder></geometry>
+          <material>
+            <ambient>0.063 0.207 0.076 1.0</ambient>
+            <diffuse>0.140 0.460 0.170 1.0</diffuse>
+            <specular>0.06 0.06 0.06 1</specular>
+          </material>
+        </visual>
+        <visual name="decoy2_ros2">
+          <pose>3.2580 0.0450 0.020 0 1.30 3.257</pose>
+          <geometry><cylinder><radius>0.0450</radius><length>0.0060</length></cylinder></geometry>
+          <material>
+            <ambient>0.063 0.207 0.076 1.0</ambient>
+            <diffuse>0.140 0.460 0.170 1.0</diffuse>
+            <specular>0.06 0.06 0.06 1</specular>
+          </material>
+        </visual>
+        <visual name="decoy2_ros3">
+          <pose>3.2830 0.0110 0.020 0 1.30 4.304</pose>
+          <geometry><cylinder><radius>0.0450</radius><length>0.0060</length></cylinder></geometry>
+          <material>
+            <ambient>0.063 0.207 0.076 1.0</ambient>
+            <diffuse>0.140 0.460 0.170 1.0</diffuse>
+            <specular>0.06 0.06 0.06 1</specular>
+          </material>
+        </visual>
+        <visual name="decoy2_ros4">
+          <pose>3.3250 0.0160 0.020 0 1.30 5.351</pose>
+          <geometry><cylinder><radius>0.0450</radius><length>0.0060</length></cylinder></geometry>
+          <material>
+            <ambient>0.063 0.207 0.076 1.0</ambient>
+            <diffuse>0.140 0.460 0.170 1.0</diffuse>
+            <specular>0.06 0.06 0.06 1</specular>
+          </material>
+        </visual>
+        <visual name="decoy2_ros5">
+          <pose>3.3420 0.0550 0.020 0 1.30 6.398</pose>
+          <geometry><cylinder><radius>0.0450</radius><length>0.0060</length></cylinder></geometry>
+          <material>
+            <ambient>0.063 0.207 0.076 1.0</ambient>
+            <diffuse>0.140 0.460 0.170 1.0</diffuse>
+            <specular>0.06 0.06 0.06 1</specular>
+          </material>
+        </visual>
+        <visual name="decoy2_leaf0">
+          <pose>3.3130 0.0810 0.140 0 1.05 1.163</pose>
+          <geometry><cylinder><radius>0.0300</radius><length>0.0050</length></cylinder></geometry>
+          <material>
+            <ambient>0.063 0.207 0.076 1.0</ambient>
+            <diffuse>0.140 0.460 0.170 1.0</diffuse>
+            <specular>0.06 0.06 0.06 1</specular>
+          </material>
+        </visual>
+        <visual name="decoy2_leaf1">
+          <pose>3.2690 0.0630 0.190 0 1.05 2.734</pose>
+          <geometry><cylinder><radius>0.0300</radius><length>0.0050</length></cylinder></geometry>
+          <material>
+            <ambient>0.063 0.207 0.076 1.0</ambient>
+            <diffuse>0.140 0.460 0.170 1.0</diffuse>
+            <specular>0.06 0.06 0.06 1</specular>
+          </material>
+        </visual>
+        <visual name="decoy2_leaf2">
+          <pose>3.2870 0.0190 0.140 0 1.05 4.305</pose>
+          <geometry><cylinder><radius>0.0300</radius><length>0.0050</length></cylinder></geometry>
+          <material>
+            <ambient>0.063 0.207 0.076 1.0</ambient>
+            <diffuse>0.140 0.460 0.170 1.0</diffuse>
+            <specular>0.06 0.06 0.06 1</specular>
+          </material>
+        </visual>
+        <visual name="decoy2_leaf3">
+          <pose>3.3310 0.0370 0.190 0 1.05 5.876</pose>
+          <geometry><cylinder><radius>0.0300</radius><length>0.0050</length></cylinder></geometry>
+          <material>
+            <ambient>0.063 0.207 0.076 1.0</ambient>
+            <diffuse>0.140 0.460 0.170 1.0</diffuse>
+            <specular>0.06 0.06 0.06 1</specular>
+          </material>
+        </visual>
+        <visual name="decoy2_fl0">
+          <pose>3.3000 0.0500 0.310 0 0.01 0</pose>
+          <geometry><cylinder><radius>0.0340</radius><length>0.0100</length></cylinder></geometry>
+          <material>
+            <ambient>0.369 0.045 0.045 1.0</ambient>
+            <diffuse>0.820 0.100 0.100 1.0</diffuse>
+            <specular>0.3 0.3 0.3 1</specular>
+          </material>
+        </visual>
+        <visual name="decoy2_fl1">
+          <pose>3.3360 0.0640 0.292 0 0.09 0</pose>
+          <geometry><cylinder><radius>0.0260</radius><length>0.0100</length></cylinder></geometry>
+          <material>
+            <ambient>0.369 0.045 0.045 1.0</ambient>
+            <diffuse>0.820 0.100 0.100 1.0</diffuse>
+            <specular>0.3 0.3 0.3 1</specular>
+          </material>
+        </visual>
+        <visual name="decoy2_fl2">
+          <pose>3.2700 0.0300 0.286 0 0.17 0</pose>
+          <geometry><cylinder><radius>0.0240</radius><length>0.0100</length></cylinder></geometry>
+          <material>
+            <ambient>0.369 0.045 0.045 1.0</ambient>
+            <diffuse>0.820 0.100 0.100 1.0</diffuse>
+            <specular>0.3 0.3 0.3 1</specular>
+          </material>
+        </visual>
+        <visual name="decoy2_fl3">
+          <pose>3.3100 0.0140 0.272 0 0.18 0</pose>
+          <geometry><cylinder><radius>0.0220</radius><length>0.0100</length></cylinder></geometry>
+          <material>
+            <ambient>0.369 0.045 0.045 1.0</ambient>
+            <diffuse>0.820 0.100 0.100 1.0</diffuse>
+            <specular>0.3 0.3 0.3 1</specular>
+          </material>
+        </visual>
+        <visual name="decoy2_fl4">
+          <pose>3.2720 0.0800 0.266 0 0.20 0</pose>
+          <geometry><cylinder><radius>0.0200</radius><length>0.0100</length></cylinder></geometry>
+          <material>
+            <ambient>0.369 0.045 0.045 1.0</ambient>
+            <diffuse>0.820 0.100 0.100 1.0</diffuse>
+            <specular>0.3 0.3 0.3 1</specular>
+          </material>
+        </visual>
       </link>
     </model>
 

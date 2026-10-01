@@ -72,6 +72,7 @@ import colorsys
 import math
 import os
 import re
+import sys
 import xml.etree.ElementTree as ET
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -140,16 +141,11 @@ def warn(label: str, detail: str = "") -> None:
 # Reading the files we are comparing
 # ---------------------------------------------------------------------------
 def detector_params(launch_path: str) -> dict:
-    src = open(launch_path).read()
-    m = re.search(r'executable="stem_detector".*?\n\s*\)\,', src, re.S)
-    block = m.group(0) if m else src
-    out = {}
-    for key in ("h_min", "h_max", "s_min", "v_min", "min_area_px",
-                "min_aspect", "camera_height", "camera_pitch", "camera_x"):
-        mm = re.search(rf'"{key}"\s*:\s*([-\d.]+)', block)
-        if mm:
-            out[key] = float(mm.group(1))
-    return out
+    """The yellow preset, from config/farm/detector_yellow.yaml."""
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import farm_params
+    return {k: float(v) for k, v in farm_params.detector("yellow").items()
+            if isinstance(v, (int, float)) and not isinstance(v, bool)}
 
 
 def detector_defaults(detector_path: str) -> dict:
@@ -325,13 +321,10 @@ ROBOT_R = 0.254          # centre to the outermost foot, from the URDF stance
 
 
 def route_from_launch(launch_path: str):
-    """Pull patrol_waypoints out of farm.launch.py, ignoring its comments."""
-    src = open(launch_path).read()
-    m = re.search(r'"patrol_waypoints"\s*:\s*\[(.*?)\]', src, re.S)
-    if not m:
-        return []
-    body = "\n".join(l.split("#")[0] for l in m.group(1).splitlines())
-    nums = [float(v) for v in re.findall(r"-?\d+\.\d+", body)]
+    """patrol_waypoints from config/farm/mission.yaml."""
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import farm_params
+    nums = [float(v) for v in farm_params.mission("yellow")["patrol_waypoints"]]
     return [(nums[i], nums[i + 1]) for i in range(0, len(nums) - 1, 2)]
 
 

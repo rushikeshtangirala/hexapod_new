@@ -112,6 +112,60 @@ from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import Bool, Float32
 
 
+# ---------------------------------------------------------------------------
+# Camera extrinsics as a rotation matrix and a translation, base_link frame.
+# Pure maths so the TF path and the parameter path can be tested against each
+# other without ROS.
+# ---------------------------------------------------------------------------
+def rot_from_quat(x: float, y: float, z: float, w: float):
+    """3x3 rotation matrix (list of rows) from a unit quaternion."""
+    return [
+        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+    ]
+
+
+def param_extrinsics(pitch: float, cam_x: float):
+    """
+    base_link <- camera_optical_link, built from the two numbers this node
+    used to carry: the mount pitch and the forward offset. Optical to
+    camera_link is the REP 145 -> REP 103 axis swap (z fwd -> x, x right ->
+    -y, y down -> -z); camera_link to base_link is a pitch about +Y.
+    """
+    c, s = math.cos(pitch), math.sin(pitch)
+    r_opt = [[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]]
+    r_y = [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]]
+    R = [[sum(r_y[i][k] * r_opt[k][j] for k in range(3)) for j in range(3)]
+         for i in range(3)]
+    return R, (cam_x, 0.0, 0.0)
+
+
+def ray_to_plane(R, t, rx: float, ry: float, cam_h: float, z_plane: float,
+                 radius: float = 0.0):
+    """
+    Intersect the optical ray (rx, ry, 1) with the horizontal plane
+    z_plane metres above the ground. The camera is cam_h above the ground.
+    Returns (x, y) in base_link or None if the ray never reaches the plane.
+    """
+    bx = R[0][0] * rx + R[0][1] * ry + R[0][2]
+    by = R[1][0] * rx + R[1][1] * ry + R[1][2]
+    bz = R[2][0] * rx + R[2][1] * ry + R[2][2]
+    if abs(bz) < 1e-6:
+        return None
+    s = (z_plane - cam_h) / bz
+    if s <= 0.0:
+        return None
+    gx, gy = t[0] + s * bx, t[1] + s * by
+    if radius > 0.0:
+        dx, dy = gx - t[0], gy - t[1]
+        d = math.hypot(dx, dy)
+        if d > 1e-6:
+            gx += dx / d * radius
+            gy += dy / d * radius
+    return (gx, gy)
+
+
 class StemDetector(Node):
 
     def __init__(self) -> None:
@@ -131,6 +185,34 @@ class StemDetector(Node):
         # Shape gate.
         self.declare_parameter("min_area_px", 40.0)
         self.declare_parameter("min_aspect", 1.5)
+
+        # Kernel of the noise-removing OPEN. 3 is what the yellow weeds were
+        # tuned with. 1 switches the opening off, which the red-flower preset
+        # needs: at 3 m each flower disc is only 1 to 2 px tall and a 3 px
+        # opening deletes the whole target.
+        self.declare_parameter("open_px", 3)
+
+        # ------------------------------------------------------------------
+        # WHICH PIXEL OF THE BLOB IS RANGED, AND ON WHICH PLANE.
+        #
+        #   "base"      the bottom-centre of the box, solved on the plane
+        #               z = target_base_height. Right for a target coloured
+        #               all the way down to the soil (the yellow weeds).
+        #
+        #   "centroid"  the blob's centre of mass, solved on the plane
+        #               z = target_height. Right for a target where ONLY
+        #               the flower head carries the colour: the red-flowered
+        #               weed has a dark green stem and leaves identical to
+        #               the crop, so the lowest red pixel is the underside of
+        #               the lowest flower, about 0.27 m up, and treating that
+        #               as the soil would put the weed metres beyond itself.
+        #
+        # The flower head is ABOVE the camera (0.29 m against 0.132 m), so
+        # the camera looks UP at it and the ray has to climb to meet the
+        # plane. plane_point() handles both directions.
+        # ------------------------------------------------------------------
+        self.declare_parameter("range_mode", "base")
+        self.declare_parameter("target_height", 0.29)
 
         # ------------------------------------------------------------------
         # GEOMETRY THAT MUST MATCH hexapod.sensors.xacro AND THE STANCE.
@@ -197,6 +279,40 @@ class StemDetector(Node):
 
         self.declare_parameter("publish_debug", True)
 
+        # ------------------------------------------------------------------
+        # EXTRINSICS FROM TF, NOT FROM COPIED NUMBERS.
+        #
+        # camera_pitch and camera_x above are copies of the xacro, and the
+        # section above says plainly that copies drift. With this on, the
+        # camera's pose on the robot is read once from TF (base_link <-
+        # camera_optical_link, published by robot_state_publisher from the
+        # URDF itself), so moving or re-pitching the camera in the xacro
+        # needs no edit here. The parameters remain as the fallback if TF is
+        # not up, and the node warns if they disagree with the URDF.
+        #
+        # camera_height is NOT replaced: TF knows where the camera is on the
+        # robot, not how high the robot is standing.
+        # ------------------------------------------------------------------
+        self.declare_parameter("use_tf_extrinsics", True)
+        self.declare_parameter("base_frame", "base_link")
+        self.declare_parameter("camera_frame", "camera_optical_link")
+        self.extr = None           # (R, t) from TF once known
+        self.tf_buf = None
+        if bool(self.p("use_tf_extrinsics")):
+            try:
+                from tf2_ros import Buffer, TransformListener
+                self.tf_buf = Buffer()
+                self._tf_listener = TransformListener(self.tf_buf, self)
+            except Exception as e:           # tf2 missing: parameters only
+                self.get_logger().warn(f"TF unavailable ({e}); using parameters")
+        try:
+            from visualization_msgs.msg import Marker, MarkerArray
+            self._Marker, self._MarkerArray = Marker, MarkerArray
+            self.pub_markers = self.create_publisher(
+                MarkerArray, "/stem/markers", 5)
+        except Exception:
+            self.pub_markers = None
+
         self.bridge = CvBridge()
         self.fx: float | None = None
         self.fy: float | None = None
@@ -208,6 +324,7 @@ class StemDetector(Node):
         self.pub_position = self.create_publisher(
             PointStamped, "/stem/position", 10)
         self.pub_debug = self.create_publisher(Image, "/stem/debug_image", 2)
+        self.pub_markers = getattr(self, "pub_markers", None)
 
         # Intrinsics arrive once and never change. Reading them from the topic
         # rather than hard-coding means the camera resolution in the xacro can
@@ -240,7 +357,9 @@ class StemDetector(Node):
         return self.get_parameter(name).value
 
     # ----------------------------------------------------------------------
-    def ground_point(self, u: float, v: float) -> tuple[float, float] | None:
+    def ground_point(self, u: float, v: float, z_plane: float | None = None,
+                     radius: float | None = None
+                     ) -> tuple[float, float] | None:
         """
         Where does the ray through pixel (u, v) meet the ground?
 
@@ -254,43 +373,110 @@ class StemDetector(Node):
         # 1. Ray in the optical frame: x right, y down, z forward.
         rx = (u - self.cx) / self.fx
         ry = (v - self.cy) / self.fy
-        rz = 1.0
 
-        # 2a. Optical to camera_link. This is the inverse of the rpy
-        #     (-pi/2, 0, -pi/2) in the xacro, and reduces to an axis swap:
-        #     optical z forward becomes camera x forward, optical x right
-        #     becomes camera minus y, optical y down becomes camera minus z.
-        cxv, cyv, czv = rz, -rx, -ry
+        # 2. Rotate into base_link (TF if available, else the parameters),
+        # 3. and march along it to the horizontal plane z_plane above the
+        #    soil. The plane can be below the camera (a plant's foot) or
+        #    above it (a flower head); ray_to_plane handles both and returns
+        #    None for a ray that never reaches it.
+        if z_plane is None:
+            z_plane = float(self.p("target_base_height"))
+        r = float(self.p("target_radius")) if radius is None else radius
+        R, t = self.extrinsics()
+        return ray_to_plane(R, t, rx, ry, float(self.p("camera_height")),
+                            z_plane, r)
 
-        # 2b. camera_link to base_link: rotate by the mount pitch about +Y.
-        th = float(self.p("camera_pitch"))
-        bx = math.cos(th) * cxv + math.sin(th) * czv
-        by = cyv
-        bz = -math.sin(th) * cxv + math.cos(th) * czv
+    # ----------------------------------------------------------------------
+    def extrinsics(self):
+        """base_link <- camera_optical_link: from TF once seen, else params."""
+        if self.extr is not None:
+            return self.extr
+        if self.tf_buf is not None:
+            try:
+                from rclpy.time import Time
+                tr = self.tf_buf.lookup_transform(
+                    str(self.p("base_frame")), str(self.p("camera_frame")),
+                    Time())
+                q, v = tr.transform.rotation, tr.transform.translation
+                self.extr = (rot_from_quat(q.x, q.y, q.z, q.w), (v.x, v.y, v.z))
+                self._compare_with_params()
+                return self.extr
+            except Exception:
+                pass
+        return param_extrinsics(float(self.p("camera_pitch")),
+                                float(self.p("camera_x")))
 
-        # 3. March to the ground. The camera is at height h, so we need the
-        #    ray to descend. A ray level with or above the horizon never
-        #    intersects, which is the physical meaning of this guard, not a
-        #    numerical nicety.
-        if bz > -1e-6:
-            return None
+    def _compare_with_params(self) -> None:
+        R, t = self.extr
+        # optical +z (the viewing axis) in base_link; its pitch below level
+        pitch = math.atan2(-R[2][2], math.hypot(R[0][2], R[1][2]))
+        dp = math.degrees(pitch - float(self.p("camera_pitch")))
+        dx = t[0] - float(self.p("camera_x"))
+        msg = (f"camera extrinsics from TF: x={t[0]:.3f} y={t[1]:.3f} "
+               f"z={t[2]:.3f} m, pitch {math.degrees(pitch):.1f} deg down")
+        if abs(dp) > 0.5 or abs(dx) > 0.005:
+            self.get_logger().warn(
+                msg + f"  -- DIFFERS from parameters by {dp:+.1f} deg, "
+                f"{dx * 1000:+.0f} mm. Using TF (the URDF is the truth).")
+        else:
+            self.get_logger().info(msg + ", agrees with parameters")
 
-        h = float(self.p("camera_height")) - float(self.p("target_base_height"))
-        if h <= 0.0:
-            return None
-        t = h / (-bz)
-        camx = float(self.p("camera_x"))
-        gx, gy = camx + t * bx, t * by
+    # ----------------------------------------------------------------------
+    @staticmethod
+    def anchor(contour, box) -> tuple[float, float]:
+        """Centre of mass of a blob, falling back to the box centre."""
+        m = cv2.moments(contour)
+        if m["m00"] > 1e-9:
+            return m["m10"] / m["m00"], m["m01"] / m["m00"]
+        x, y, w, hh = box
+        return x + w / 2.0, y + hh / 2.0
 
-        # from the near edge of the plant to its centre, along the ray
-        r = float(self.p("target_radius"))
-        if r > 0.0:
-            dx, dy = gx - camx, gy
-            d = math.hypot(dx, dy)
-            if d > 1e-6:
-                gx += dx / d * r
-                gy += dy / d * r
-        return (gx, gy)
+    @staticmethod
+    def in_frame(box, h_img: int, centroid_mode: bool) -> bool:
+        """
+        Is the pixel we are about to range actually inside the image?
+
+        Base mode needs the bottom of the box off the bottom row. Centroid
+        mode needs the whole blob inside: a flower head cut by the top edge
+        has its centre of mass dragged down, which reads as further away.
+        """
+        x, y, w, hh = box
+        if (y + hh) >= (h_img - 2):
+            return False
+        return (not centroid_mode) or y > 1
+
+    def solve(self, u: float, v: float, centroid_mode: bool):
+        if centroid_mode:
+            return self.ground_point(u, v, float(self.p("target_height")), 0.0)
+        return self.ground_point(u, v)
+
+    # ----------------------------------------------------------------------
+    def publish_markers(self, header, points) -> None:
+        """
+        This frame's detections as short-lived spheres in base_link, so RViz
+        shows WHERE the camera thinks each weed is, on top of the lidar scan
+        and the SLAM map. Half a second of lifetime: a detection that stops
+        being made disappears instead of lingering as a false memory.
+        """
+        if self.pub_markers is None or not points:
+            return
+        m = self._Marker()
+        m.header.stamp = header.stamp
+        m.header.frame_id = str(self.p("base_frame"))
+        m.ns, m.id = "stem_detections", 0
+        m.type, m.action = self._Marker.SPHERE_LIST, self._Marker.ADD
+        m.scale.x = m.scale.y = m.scale.z = 0.08
+        m.color.r, m.color.g, m.color.b, m.color.a = 1.0, 0.1, 0.6, 0.9
+        m.pose.orientation.w = 1.0
+        m.lifetime.nanosec = 500_000_000
+        from geometry_msgs.msg import Point
+        m.points = [Point(x=float(g[0]), y=float(g[1]),
+                          z=float(self.p("target_height"))
+                          if str(self.p("range_mode")) == "centroid" else 0.0)
+                    for g in points]
+        arr = self._MarkerArray()
+        arr.markers = [m]
+        self.pub_markers.publish(arr)
 
     # ----------------------------------------------------------------------
     def on_image(self, msg: Image) -> None:
@@ -298,12 +484,20 @@ class StemDetector(Node):
         h_img, w_img = frame.shape[:2]
 
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-        mask = cv2.inRange(
-            hsv,
-            np.array([self.p("h_min"), self.p("s_min"), self.p("v_min")],
-                     dtype=np.uint8),
-            np.array([self.p("h_max"), 255, 255], dtype=np.uint8),
-        )
+        h_lo, h_hi = int(self.p("h_min")), int(self.p("h_max"))
+        s_lo, v_lo = int(self.p("s_min")), int(self.p("v_min"))
+        if h_lo <= h_hi:
+            mask = cv2.inRange(hsv, np.array([h_lo, s_lo, v_lo], np.uint8),
+                               np.array([h_hi, 255, 255], np.uint8))
+        else:
+            # RED WRAPS AROUND. OpenCV hue is a circle 0..179 and red sits on
+            # the join, so a red window is two slices: h_min..179 and 0..h_max.
+            # Asking for h_min > h_max means exactly that. A single inRange
+            # with h_min 172 and h_max 6 would match nothing at all.
+            mask = cv2.inRange(hsv, np.array([h_lo, s_lo, v_lo], np.uint8),
+                               np.array([179, 255, 255], np.uint8)) | \
+                cv2.inRange(hsv, np.array([0, s_lo, v_lo], np.uint8),
+                            np.array([h_hi, 255, 255], np.uint8))
 
         # OPEN then CLOSE, in that order, and the order matters.
         # Open (erode then dilate) deletes anything thinner than the kernel:
@@ -311,9 +505,11 @@ class StemDetector(Node):
         # small holes: a stem split in two by a highlight becomes one contour
         # again. Doing them the other way round would first weld the noise
         # into the target and then be unable to separate them.
-        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k)
-        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k)
+        o_px = int(self.p("open_px"))
+        if o_px > 1:
+            k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (o_px, o_px))
+            mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k)
+            mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k)
 
         # PUT THE PLANT BACK TOGETHER.
         #
@@ -365,10 +561,11 @@ class StemDetector(Node):
                 continue
             if hh / float(w) < float(self.p("min_aspect")):
                 continue
-            qualifying.append((area, (x, y, w, hh)))
+            qualifying.append((area, (x, y, w, hh), c))
         qualifying.sort(key=lambda a: -a[0])
         best = qualifying[0][1] if qualifying else None
         best_area = qualifying[0][0] if qualifying else 0.0
+        centroid_mode = str(self.p("range_mode")) == "centroid"
 
         detected = best is not None
         self.pub_detected.publish(Bool(data=detected))
@@ -405,6 +602,8 @@ class StemDetector(Node):
             x, y, w, hh = best
             u_centre = x + w / 2.0
             v_base = y + hh          # bottom of the box: where it meets soil
+            if centroid_mode:
+                u_centre, v_base = self.anchor(qualifying[0][2], best)
 
             bearing = math.atan2(u_centre - self.cx, self.fx) \
                 if self.fx else 0.0
@@ -418,15 +617,20 @@ class StemDetector(Node):
             # the image and the ground solution would be badly wrong, so no
             # position is published and the controller keeps steering on
             # bearing alone.
-            base_visible = v_base < (h_img - 2)
-            gp = self.ground_point(u_centre, v_base) if base_visible else None
+            base_visible = self.in_frame(best, h_img, centroid_mode)
+            gp = self.solve(u_centre, v_base, centroid_mode) \
+                if base_visible else None
 
             # one message per qualifying blob, nearest first
-            for _, (bx0, by0, bw, bh) in qualifying[:int(self.p("max_reported"))]:
-                vb = by0 + bh
-                if vb >= (h_img - 2):
+            shown = []
+            for _, box, cnt in qualifying[:int(self.p("max_reported"))]:
+                if not self.in_frame(box, h_img, centroid_mode):
                     continue
-                g = self.ground_point(bx0 + bw / 2.0, vb)
+                if centroid_mode:
+                    ua, va = self.anchor(cnt, box)
+                else:
+                    ua, va = box[0] + box[2] / 2.0, box[1] + box[3]
+                g = self.solve(ua, va, centroid_mode)
                 if g is None:
                     continue
                 pt = PointStamped()
@@ -434,6 +638,8 @@ class StemDetector(Node):
                 pt.header.frame_id = "base_link"
                 pt.point.x, pt.point.y, pt.point.z = g[0], g[1], 0.0
                 self.pub_position.publish(pt)
+                shown.append(g)
+            self.publish_markers(msg.header, shown)
 
             # Throttled, so it is readable rather than a wall of text at
             # camera rate. These are the raw numbers behind the published

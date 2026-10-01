@@ -16,6 +16,10 @@
   <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>std_msgs</exec_depend>
+  <exec_depend>gazebo_msgs</exec_depend>
+  <exec_depend>visualization_msgs</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
   <!-- cv_bridge converts sensor_msgs/Image to a numpy array OpenCV can use.
        python3-opencv is the detection itself. Both are apt packages, not pip
        installs: ros-humble-cv-bridge and python3-opencv. -->

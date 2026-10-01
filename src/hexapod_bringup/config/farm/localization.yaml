@@ -1,0 +1,16 @@
+# body_driver and leg_odometry for farm.launch.py. The TF-ownership settings
+# (who publishes base_link's parent) depend on localization:= and are set in
+# the launch file, not here, so the two can never disagree.
+hexapod_body_driver:
+  ros__parameters:
+    model_name: hexapod
+    rate: 100.0
+    # stance depth 0.120 + foot sphere radius 0.012
+    ride_height: 0.132
+    max_linear_speed: 0.08
+    max_angular_speed: 0.30
+
+leg_odometry:
+  ros__parameters:
+    odom_frame: odom
+    base_frame: base_link

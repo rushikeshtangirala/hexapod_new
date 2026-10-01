@@ -2,7 +2,46 @@
 """
 farm.launch.py : the agricultural demonstration. Crop rows, weeds, spraying.
 
-    ros2 launch hexapod_bringup farm.launch.py
+    ros2 launch hexapod_bringup farm.launch.py                  # red weed
+    ros2 launch hexapod_bringup farm.launch.py target:=yellow   # old targets
+
+WHICH PLANT IS THE WEED
+=======================
+target:=red (the default) treats the RED-flowered plant as the weed and the
+yellow-flowered plants as crop to be left alone. target:=yellow is the
+earlier behaviour, where the four yellow plants were the weeds and the red
+one was the decoy. Only the detector window and the stem count change; the
+route, the nozzle and the mission logic are the same for both, except that
+for the red weed the robot first turns to face it (camera and lidar on the
+plant) before spraying. There are two red weeds: (2.40, -0.02) and
+(3.30, 0.05).
+
+LOCALIZATION: WHERE THE ROBOT THINKS IT IS
+==========================================
+localization:=slam (the default) runs the robot on its OWN estimate:
+
+    map  --slam_toolbox-->  odom  --leg_odometry-->  base_link
+         lidar scan matching       joint angles -> planted feet -> motion
+
+leg_odometry measures motion from the joint angles alone (which feet are
+planted and how they moved in the body frame); slam_toolbox corrects its
+drift by matching lidar scans against the map it is building. The mission,
+the weed map and the spray all work in `map`. Gazebo's ground truth is
+still published on /odom (p3d) but nothing in the control loop reads it:
+it is kept only so tools/slam_eval.py can say how good the estimate was.
+
+localization:=truth is the earlier demo: body_driver publishes world ->
+base_link and the mission works in `world`. Use it to separate a SLAM
+problem from a perception or mission problem.
+
+Nothing else changes between the two, which is the point of doing it with
+frames: the same mission code runs on either, and on the real robot, where
+there is no ground truth at all.
+
+    ros2 launch hexapod_bringup farm.launch.py rviz:=true
+    python3 tools/slam_eval.py                 # second terminal, Ctrl-C = report
+    ros2 service call /weeds/save std_srvs/srv/Trigger   # weed map to YAML
+    ros2 run nav2_map_server map_saver_cli -f ~/farm_map # occupancy map
 
 WHAT IS DIFFERENT FROM slam.launch.py
 =====================================
@@ -51,22 +90,176 @@ from launch.actions import (
     DeclareLaunchArgument,
     ExecuteProcess,
     IncludeLaunchDescription,
+    OpaqueFunction,
     TimerAction,
 )
 from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
 
-def generate_launch_description() -> LaunchDescription:
+# ---------------------------------------------------------------------------
+# PARAMETERS LIVE IN config/farm/*.yaml, NOT HERE.
+#
+# This file decides WHICH nodes run and how they are wired (frames, TF
+# ownership, timing). Every tuned number is in a YAML file next to the reason
+# for its value:
+#
+#   detector_red.yaml      detector_yellow.yaml     colour window, ranging
+#   mission.yaml           route, reach, standoff, safety, logging
+#   mission_red.yaml       mission_yellow.yaml      per-target overrides
+#   localization.yaml      body_driver, leg_odometry
+#   weed_mapper.yaml       fusion and output file
+#
+# Edit the YAML in src/, then hexsync and rebuild hexapod_bringup (the files
+# are installed to share/). tools/check_params.py verifies every value's type
+# against what the node declares, because ROS 2 rejects a float written as
+# an int and the node then dies at startup with a message that is easy to
+# miss in a busy launch log.
+# ---------------------------------------------------------------------------
+PRESETS = {
+    # target: (detector file, mission override file)
+    "red":    ("detector_red.yaml", "mission_red.yaml"),
+    "yellow": ("detector_yellow.yaml", "mission_yellow.yaml"),
+}
+
+
+def cfg(name: str):
+    """Installed path of config/farm/<name>."""
+    return PathJoinSubstitution(
+        [FindPackageShare("hexapod_bringup"), "config", "farm", name])
+
+
+def _perception(context, *_, **__):
+    target = LaunchConfiguration("target").perform(context).strip().lower()
+    if target not in PRESETS:
+        raise RuntimeError(
+            f"target:={target} is not one of {sorted(PRESETS)}")
+    det_file, mission_file = PRESETS[target]
+    frame = "map" if _mode(context) == "slam" else "world"
+    return [
+        TimerAction(period=LaunchConfiguration("detector_delay"), actions=[
+            Node(
+                package="hexapod_vision", executable="stem_detector",
+                name="stem_detector", output="screen",
+                parameters=[cfg(det_file), {"use_sim_time": True}],
+            ),
+        ]),
+        TimerAction(period=LaunchConfiguration("mission_delay"), actions=[
+            Node(
+                package="hexapod_vision", executable="stem_mission",
+                name="stem_mission", output="screen",
+                parameters=[cfg("mission.yaml"), cfg(mission_file), {
+                    "use_sim_time": True,
+                    "world_frame": frame,
+                    "run_label": target,     # names the log directory
+                }],
+            ),
+        ]),
+        # The weed map: every detection carried into `frame` through TF and
+        # fused per plant, with treated/untreated from the mission's sprays.
+        TimerAction(period=LaunchConfiguration("detector_delay"), actions=[
+            Node(
+                package="hexapod_vision", executable="weed_mapper",
+                name="weed_mapper", output="screen",
+                parameters=[cfg("weed_mapper.yaml"),
+                            {"use_sim_time": True, "map_frame": frame}],
+            ),
+        ]),
+    ]
+
+
+def _mode(context) -> str:
+    loc = LaunchConfiguration("localization").perform(context).strip().lower()
+    slam = LaunchConfiguration("slam").perform(context).strip().lower()
+    if slam in ("false", "0", "no"):
+        return "truth"            # no SLAM running, so nothing else to use
+    if loc not in ("slam", "truth"):
+        raise RuntimeError(f"localization:={loc} must be slam or truth")
+    return loc
+
+
+def _localization(context, *_, **__):
+    mode = _mode(context)
+    slam_on = LaunchConfiguration("slam").perform(context).strip().lower() \
+        not in ("false", "0", "no")
     bringup = FindPackageShare("hexapod_bringup")
     slam_params = PathJoinSubstitution([bringup, "config", "slam.yaml"])
+    actions = [
+        TimerAction(period=19.0, actions=[
+            Node(
+                package="hexapod_gait", executable="body_driver",
+                name="hexapod_body_driver", output="screen",
+                parameters=[cfg("localization.yaml"), {
+                    "use_sim_time": True,
+                    # Under SLAM, body_driver only moves the Gazebo model;
+                    # base_link's parent comes from leg odometry instead.
+                    "publish_tf": mode == "truth",
+                }],
+            ),
+        ]),
+    ]
+    if mode == "slam":
+        # Started with body_driver, after the gait's startup ramp has put
+        # the feet down, so the stance change is not read as motion.
+        actions.append(TimerAction(period=19.0, actions=[
+            Node(
+                package="hexapod_gait", executable="leg_odometry",
+                name="leg_odometry", output="screen",
+                parameters=[cfg("localization.yaml"), {
+                    "use_sim_time": True,
+                    "publish_tf": True,
+                }],
+            ),
+        ]))
+    if mode == "slam":
+        # map -> world, identity. The SLAM map starts where the robot starts,
+        # and the robot spawns at the Gazebo origin, so the two coincide.
+        # This edge exists for DISPLAY and EVALUATION only: it lets RViz draw
+        # the ground-truth /odom (frame "world") over the map. Nothing in the
+        # control loop looks up `world` in this mode.
+        actions.append(Node(
+            package="tf2_ros", executable="static_transform_publisher",
+            name="map_to_world", output="log",
+            arguments=["--frame-id", "map", "--child-frame-id", "world"],
+            parameters=[{"use_sim_time": True}],
+        ))
+    if slam_on:
+        actions.append(TimerAction(
+            period=LaunchConfiguration("slam_delay"), actions=[
+                Node(
+                    package="slam_toolbox",
+                    executable="async_slam_toolbox_node",
+                    name="slam_toolbox", output="screen",
+                    # slam.yaml says odom_frame: world, for slam.launch.py,
+                    # which still uses body_driver as its odometry. Here the
+                    # odometry is measured, so the slot is `odom`.
+                    parameters=[slam_params, {
+                        "use_sim_time": True,
+                        "odom_frame": "odom" if mode == "slam" else "world",
+                    }],
+                ),
+            ]))
+    return actions
+
+
+def generate_launch_description() -> LaunchDescription:
+    bringup = FindPackageShare("hexapod_bringup")
 
     return LaunchDescription([
         DeclareLaunchArgument("gui", default_value="true"),
+        DeclareLaunchArgument("target", default_value="red",
+                              description="weed colour: red or yellow"),
         DeclareLaunchArgument("world_file", default_value="hexapod_farm.world"),
         DeclareLaunchArgument("slam", default_value="true"),
+        DeclareLaunchArgument(
+            "localization", default_value="slam",
+            description="slam: map->odom->base_link from slam_toolbox and "
+                        "leg odometry. truth: body_driver world->base_link"),
+        DeclareLaunchArgument("rviz", default_value="false",
+                              description="open RViz with the farm view"),
         # Wall-clock delays. Camera and lidar both rendering puts WSL near a
         # quarter of real time; raise these rather than shorten them.
         DeclareLaunchArgument("slam_delay", default_value="22.0"),
@@ -110,115 +303,17 @@ def generate_launch_description() -> LaunchDescription:
             ),
         ]),
 
-        TimerAction(period=19.0, actions=[
-            Node(
-                package="hexapod_gait", executable="body_driver",
-                name="hexapod_body_driver", output="screen",
-                parameters=[{
-                    "use_sim_time": True,
-                    "model_name": "hexapod",
-                    "rate": 100.0,
-                    "ride_height": 0.132,
-                    "max_linear_speed": 0.08,
-                    "max_angular_speed": 0.30,
-                }],
-            ),
-        ]),
+        # body_driver, leg odometry and SLAM, chosen by localization:=.
+        OpaqueFunction(function=_localization),
 
-        TimerAction(period=LaunchConfiguration("slam_delay"), actions=[
-            Node(
-                package="slam_toolbox", executable="async_slam_toolbox_node",
-                name="slam_toolbox", output="screen",
-                parameters=[slam_params, {"use_sim_time": True}],
-            ),
-        ]),
+        # Perception and mission, chosen by target:=. See PRESETS above.
+        OpaqueFunction(function=_perception),
 
-        # ------------------------------------------------------------------
-        # Perception, tuned to the field. See the colour table in the header:
-        # every number here is a measured property of the world, not a knob
-        # twiddled until the demo worked.
-        # ------------------------------------------------------------------
-        TimerAction(period=LaunchConfiguration("detector_delay"), actions=[
-            Node(
-                package="hexapod_vision", executable="stem_detector",
-                name="stem_detector", output="screen",
-                parameters=[{
-                    "use_sim_time": True,
-                    "h_min": 24, "h_max": 44,    # measured; see tune_detector.py
-                    "s_min": 120,               # reverted: 175 rejected every real pixel
-                    "v_min": 150,                # crop <= 133, weed 242
-                    "min_area_px": 40.0,
-                    "min_aspect": 1.2,           # the weed is tall and thin
-                }],
-            ),
-        ]),
-
-        TimerAction(period=LaunchConfiguration("mission_delay"), actions=[
-            Node(
-                package="hexapod_vision", executable="stem_mission",
-                name="stem_mission", output="screen",
-                parameters=[{
-                    "use_sim_time": True,
-                    "max_linear_speed": 0.08,
-                    "max_angular_speed": 0.30,
-                    "max_stems": 4,              # four weeds in this field
-                    # THE COVERAGE ROUTE.
-                    #
-                    # A lane down the field OFFSET to one side of the weeds,
-                    # which all sit at |y| <= 0.14.
-                    #
-                    # y = 0.51 is not a taste decision, it is the midpoint of
-                    # the only interval that works. With the rows at +/-1.16
-                    # the innermost crop foliage is at |y| = 0.93, so the
-                    # robot's centre must stay inside |y| <= 0.676 to keep its
-                    # feet clear of the crop; and outside |y| >= 0.344 to keep
-                    # them clear of a weed. 0.51 is the middle, 0.166 either
-                    # way. tools/verify_vision.py re-derives this from the
-                    # world file and fails if an edit closes the gap.
-                    #
-                    # A centred lane, which is what this was first, makes the
-                    # robot walk straight over every weed it has just sprayed.
-                    # No controller can fix that: the gap simply was not there
-                    # until the rows were widened.
-                    "patrol_waypoints": [
-                        # ONE PASS. There was a return leg here, out along one
-                        # shoulder and back along the other, and it existed for
-                        # exactly one reason: with a 60 degree lens a weed
-                        # 0.65 m to the side left the frame while the robot was
-                        # still 1.1 m short of it, so a single pass caught only
-                        # about half of them.
-                        #
-                        # The lens is 90 degrees now. The weed stays in view
-                        # until the robot is 0.65 m away, which is inside the
-                        # nozzle's reach, so every weed is seen and treated on
-                        # the way past. The second leg was compensating for the
-                        # camera, and doubled the run for nothing.
-                        0.80, 0.51,
-                        1.60, 0.51,
-                        2.40, 0.51,
-                        3.20, 0.51,
-                        4.20, 0.51,
-                    ],
-                    "waypoint_tol": 0.25,
-                    # The side nozzle's throw. The robot stays on the lane and
-                    # fires as it draws level, so this has to cover the lane
-                    # offset plus the furthest a weed sits off centre:
-                    # 0.51 + 0.14 = 0.65. 0.70 leaves a little.
-                    "spray_reach": 0.70,
-                    # 0.45, not 0.30. The robot is 0.508 m across the feet,
-                    # so stopping 0.30 m from a weed puts its feet 0.046 m
-                    # from the stem: it straddles the plant it is treating.
-                    # 0.339 m is the geometric minimum (half width 0.254 plus
-                    # the weed's 0.085 radius); 0.45 leaves 0.111 m.
-                    "standoff": 0.45,
-                    "spray_time": 3.0,
-                    # Crop trunks are 0.45 m off the robot's path and do carry
-                    # collision, so the arc is kept narrow enough that walking
-                    # BETWEEN two plants does not read as an obstruction.
-                    "safety_distance": 0.30,
-                    "safety_arc_deg": 25.0,
-                    "blocked_timeout": 15.0,
-                }],
-            ),
-        ]),
+        Node(
+            package="rviz2", executable="rviz2", name="rviz2", output="log",
+            arguments=["-d", PathJoinSubstitution([
+                FindPackageShare("hexapod_description"), "rviz", "farm.rviz"])],
+            parameters=[{"use_sim_time": True}],
+            condition=IfCondition(LaunchConfiguration("rviz")),
+        ),
     ])

@@ -1,0 +1,49 @@
+# stem_mission, settings shared by every target. Loaded by farm.launch.py,
+# then mission_<target>.yaml on top. Checked by tools/verify_vision.py (route
+# clearance) and tools/check_params.py (types).
+stem_mission:
+  ros__parameters:
+    max_linear_speed: 0.08
+    max_angular_speed: 0.30
+
+    # THE COVERAGE ROUTE, flat [x1, y1, x2, y2, ...] because ROS 2 parameters
+    # have no list-of-pairs type.
+    #
+    # A lane down the field OFFSET to one side of the weeds, which all sit at
+    # |y| <= 0.14. y = 0.51 is the midpoint of the only interval that works:
+    # with the rows at +/-1.16 the innermost crop foliage is at |y| = 0.93, so
+    # the robot's centre must stay inside |y| <= 0.676 to keep its feet off
+    # the crop, and outside |y| >= 0.344 to keep them off a weed. 0.51 is the
+    # middle, 0.166 either way. A centred lane walks over every weed.
+    #
+    # ONE PASS: the 110 degree lens keeps a weed in view until it is inside
+    # the nozzle's reach, so a return leg is not needed.
+    patrol_waypoints: [0.80, 0.51,
+                       1.60, 0.51,
+                       2.40, 0.51,
+                       3.20, 0.51,
+                       4.20, 0.51]
+    waypoint_tol: 0.25
+
+    # The side nozzle's throw: lane offset plus the furthest a weed sits off
+    # centre, 0.51 + 0.14 = 0.65. 0.70 leaves a little.
+    spray_reach: 0.70
+
+    # 0.45, not 0.30. The robot is 0.508 m across the feet, so 0.30 m from a
+    # weed straddles it. 0.339 m is the geometric minimum (half width 0.254
+    # plus the weed's 0.085 radius); 0.45 leaves 0.111 m.
+    standoff: 0.45
+    spray_time: 3.0
+
+    # Crop trunks are 0.45 m off the path and do carry collision, so the arc
+    # is narrow enough that walking BETWEEN two plants is not an obstruction.
+    safety_distance: 0.30
+    safety_arc_deg: 25.0
+    blocked_timeout: 15.0
+
+    # The jet: from the URDF's nozzle frame to this height on the plant.
+    nozzle_frame: spray_nozzle_tip
+    spray_aim_height: 0.12
+
+    # Run log: one directory per run, see tools/mission_report.py.
+    log_dir: ~/.ros/mission_logs

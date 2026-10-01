@@ -62,10 +62,12 @@
   <xacro:arg name="enable_imu"    default="true"/>
   <xacro:arg name="enable_camera" default="false"/>
   <xacro:arg name="enable_lidar"  default="false"/>
+  <xacro:arg name="enable_nozzle" default="true"/>
 
   <xacro:property name="use_imu"    value="$(arg enable_imu)"/>
   <xacro:property name="use_camera" value="$(arg enable_camera)"/>
   <xacro:property name="use_lidar"  value="$(arg enable_lidar)"/>
+  <xacro:property name="use_nozzle" value="$(arg enable_nozzle)"/>
 
   <!-- Mount points, derived from the body box rather than typed in, so that
        changing body_length or body_height moves the sensors with it. The
@@ -352,6 +354,74 @@
           <frame_name>lidar_link</frame_name>
         </plugin>
       </sensor>
+    </gazebo>
+  </xacro:if>
+
+  <!-- ====================================================================
+       SPRAY NOZZLE, UNDER THE BODY
+
+       WHAT IT IS. The actuator the whole mission exists for. On the real
+       robot it is a brass flat fan tip on a short drop pipe, fed from the
+       tank by a 12 V diaphragm pump that the Pi switches through a MOSFET
+       when /spray goes true. In simulation nothing flows; stem_mission.py
+       draws the jet from THIS frame to the weed, so the picture and the
+       geometry come from the same place.
+
+       WHY UNDER THE BODY, AT THE CENTRE. The robot treats weeds from the
+       lane, drawing level with each one and firing sideways. A nozzle at the
+       body centre sits at the same x as base_link, so "level with the weed"
+       in the mission logic and "level with the nozzle" are the same test,
+       with no offset to keep in sync. Low mounting keeps the throw short and
+       under the canopy, which is where drift is least.
+
+       TWO FRAMES. spray_nozzle_link is the body of the fitting, hanging
+       from the belly plate. spray_nozzle_tip is the orifice at its bottom,
+       and is the frame the mission looks up in TF as the jet origin.
+
+       VISUAL ONLY, NO COLLISION. At stance the belly is about 0.075 m above
+       the soil and the tip sits 0.040 m below the belly, so it clears the
+       ground by about 3 cm. Giving it collision would add a contact
+       candidate that can only ever produce a spurious drag on the body.
+       Mass is real: 30 g of fitting and pipe, collapsed into base_link.
+  ==================================================================== -->
+  <xacro:if value="${use_nozzle}">
+    <material name="nozzle_brass">
+      <color rgba="0.78 0.62 0.25 1.0"/>
+    </material>
+
+    <link name="spray_nozzle_link">
+      <!-- drop pipe -->
+      <visual>
+        <origin xyz="0 0 -0.012" rpy="0 0 0"/>
+        <geometry><cylinder radius="0.006" length="0.024"/></geometry>
+        <material name="sensor_black"/>
+      </visual>
+      <!-- brass tip -->
+      <visual>
+        <origin xyz="0 0 -0.032" rpy="0 0 0"/>
+        <geometry><cylinder radius="0.009" length="0.016"/></geometry>
+        <material name="nozzle_brass"/>
+      </visual>
+      <xacro:inertial_box mass="0.030" x="0.018" y="0.018" z="0.040">
+        <origin xyz="0 0 -0.020" rpy="0 0 0"/>
+      </xacro:inertial_box>
+    </link>
+
+    <joint name="spray_nozzle_joint" type="fixed">
+      <parent link="base_link"/>
+      <child  link="spray_nozzle_link"/>
+      <origin xyz="0 0 ${-body_height/2}" rpy="0 0 0"/>
+    </joint>
+
+    <link name="spray_nozzle_tip"/>
+    <joint name="spray_nozzle_tip_joint" type="fixed">
+      <parent link="spray_nozzle_link"/>
+      <child  link="spray_nozzle_tip"/>
+      <origin xyz="0 0 -0.040" rpy="0 0 0"/>
+    </joint>
+
+    <gazebo reference="spray_nozzle_link">
+      <material>Gazebo/Gold</material>
     </gazebo>
   </xacro:if>
 

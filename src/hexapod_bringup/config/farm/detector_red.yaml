@@ -1,0 +1,33 @@
+# stem_detector, target:=red. Loaded by farm.launch.py.
+#
+# THE RED-FLOWERED WEED.
+# Only the flower head is red; stem and leaves are the same dark green as the
+# crop. So the colour gate is the red slice of the hue circle, and the range
+# is solved at the flower head's height rather than at the soil.
+#
+#   material            H      S      V (ambient only .. fully lit)
+#   red flower          0    224     52 .. 209
+#   coxa (orange leg)  13    227
+#   soil / trunk       14   ~134    <= 97
+#   yellow plant       34    228      242
+#
+# TYPES MATTER. ROS 2 refuses a parameter whose type differs from the one the
+# node declared: write 12.0, not 12, for a float. tools/check_params.py
+# checks every file here against the nodes' declarations.
+stem_detector:
+  ros__parameters:
+    # h_min > h_max means the window wraps: 172..179 and 0..6. The nearest
+    # other colour in the field is the robot's own orange coxa at hue 13.
+    h_min: 172
+    h_max: 6
+    s_min: 150
+    # Low on purpose: the camera sits BELOW the flowers and looks at their
+    # unlit undersides, which render at about V 52.
+    v_min: 40
+    min_area_px: 12.0        # a flower head at 3 m is only ~7 x 4 px
+    min_aspect: 0.0          # a flower head is wide, not tall
+    open_px: 1               # a 3 px opening erases 1-2 px tall discs
+    merge_px: 11             # weld the five discs into one head
+    range_mode: centroid     # range the blob's centre, not its bottom edge
+    target_height: 0.29      # flower heads sit at 0.266 .. 0.310 m
+    target_radius: 0.0

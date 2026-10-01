@@ -33,6 +33,8 @@ STATES
             A stem seen `confirm_hits` times at the same place becomes target.
   APPROACH  turn toward the target, walk when roughly facing it, stop at
             `standoff` metres from base_link.
+  FACE      (face_before_spray) turn on the spot until the weed is dead ahead,
+            so camera and lidar point at it, before spraying.
   SPRAY     stand still, publish /spray = True for `spray_time` s, remember it.
   DONE      all stems sprayed, or a full search turn found nothing new.
 
@@ -42,7 +44,16 @@ Topics
   pub  /cmd_vel         geometry_msgs/Twist
   pub  /spray           std_msgs/Bool
   pub  /mission/state   std_msgs/String
-  call /spawn_entity    gazebo_msgs/SpawnEntity      one blue marker per spray
+  pub  /spray/marker    visualization_msgs/Marker    the jet, for RViz
+  pub  /spray/target    geometry_msgs/PointStamped   world point being sprayed
+  call /spawn_entity    gazebo_msgs/SpawnEntity      wet patch + live jet
+  call /delete_entity   gazebo_msgs/DeleteEntity     jet removed after SPRAY
+
+THE NOZZLE
+The jet is drawn from the spray_nozzle_tip frame in the URDF (under the body,
+see hexapod.sensors.xacro) to the weed, looked up in TF at the moment SPRAY
+starts. So what the examiner sees leaving the robot comes from where the real
+nozzle is bolted, not from a number typed into this file.
 
 WHY THE LIDAR IS IN THE CONTROL LOOP, NOT JUST THE MAP
 The lidar earns its place twice. slam_toolbox uses it to build the map, and
@@ -78,12 +89,37 @@ def wrap(a: float) -> float:
     return math.atan2(math.sin(a), math.cos(a))
 
 
+def jet_geometry(start, end):
+    """
+    Length and orientation of a jet from start to end, both (x, y, z).
+
+    SDF cylinders run along their local +Z, so the orientation is the
+    shortest rotation taking +Z onto the start->end direction. Returns
+    (length, (qx, qy, qz, qw)). Pure maths, tested without ROS.
+    """
+    dx, dy, dz = (end[i] - start[i] for i in range(3))
+    L = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if L < 1e-9:
+        return 0.0, (0.0, 0.0, 0.0, 1.0)
+    ux, uy, uz = dx / L, dy / L, dz / L
+    # axis = z x u = (-uy, ux, 0), angle = acos(uz)
+    ang = math.acos(max(-1.0, min(1.0, uz)))
+    ax, ay = -uy, ux
+    n = math.hypot(ax, ay)
+    if n < 1e-9:                         # straight up or straight down
+        return L, ((1.0, 0.0, 0.0, 0.0) if uz < 0 else (0.0, 0.0, 0.0, 1.0))
+    s = math.sin(ang / 2.0) / n
+    return L, (ax * s, ay * s, 0.0, math.cos(ang / 2.0))
+
+
 class MissionLogic:
     def __init__(self, max_lin=0.08, max_ang=0.30, standoff=0.30,
                  same_stem_radius=0.25, confirm_hits=3, spray_time=3.0,
                  max_stems=3, approach_timeout=180.0,
                  safety_distance=0.35, blocked_timeout=15.0,
-                 waypoints=None, waypoint_tol=0.25, spray_reach=None):
+                 waypoints=None, waypoint_tol=0.25, spray_reach=None,
+                 face_before_spray=False, face_tol=math.radians(5.0),
+                 face_timeout=20.0):
         self.max_lin = max_lin
         self.max_ang = max_ang
         self.standoff = standoff
@@ -130,6 +166,25 @@ class MissionLogic:
         # is unchanged, which is what the no-route tests still exercise.
         self.spray_reach = spray_reach
         self.treat_from_lane = bool(self.waypoints) and spray_reach is not None
+
+        # FACE THE WEED BEFORE SPRAYING.
+        #
+        # The camera and the lidar are bolted to the body, so the only way to
+        # point them at the weed is to turn the whole robot. When a weed
+        # comes within reach the robot stops, turns on the spot until the
+        # weed is dead ahead (within face_tol), and only then sprays. That
+        # puts the plant in the middle of the camera frame, where the range
+        # estimate is best and every frame refines the stored position, and
+        # puts the lidar's forward arc on the line the jet will travel, so the
+        # safety check covers the spray path too. Turning in place keeps the
+        # feet inside the same 0.254 m circle, so no plant is stepped on.
+        #
+        # face_timeout stops a robot that cannot settle its heading from
+        # spinning forever: it sprays from where it is and says so.
+        self.face_before_spray = face_before_spray
+        self.face_tol = face_tol
+        self.face_timeout = face_timeout
+        self.face_hits = 0
 
         self.state = "PATROL" if self.waypoints else "SEARCH"
         self.sprayed: list[tuple[float, float]] = []
@@ -181,6 +236,19 @@ class MissionLogic:
         self.t_state = 0.0          # time the current state started
         self.log: list[str] = []
 
+        # STRUCTURED LOG. self.log above is for humans reading a terminal;
+        # these are for tables and graphs. events is every state change and
+        # notable moment, one dict each; weeds is one record per weed with
+        # when and where it was found, faced and sprayed. The node writes
+        # both to CSV as they happen, tools/mission_report.py turns them into
+        # the results table.
+        self.events: list[dict] = []
+        self.weeds: list[dict] = []
+        self.pyaw = 0.0
+        self.path_len = 0.0
+        self.t_start: float | None = None
+        self.t_end: float | None = None
+
         # Closest obstacle in the forward arc, and since when. inf means the
         # way is clear OR no scan has arrived yet: a node with no lidar
         # behaves exactly as before, which is why /scan is optional.
@@ -199,6 +267,102 @@ class MissionLogic:
         self.state = state
         self.t_state = now
         self.log.append(f"[{now:7.1f}s] {state:8s} {msg}")
+        self._event(now, state, msg)
+        if state == "DONE" and self.t_end is None:
+            self.t_end = now
+        if state == "FACE":
+            self._mark(now, "face")
+        elif state == "SPRAY":
+            self._mark(now, "spray")
+
+    # -- structured log ------------------------------------------------------
+    def _event(self, now: float, event: str, detail: str = "",
+               weed: dict | None = None) -> None:
+        self.events.append({
+            "t": round(now, 2), "event": event, "state": self.state,
+            "robot_x": round(self.px, 3), "robot_y": round(self.py, 3),
+            "robot_yaw_deg": round(math.degrees(self.pyaw), 1),
+            "weed_id": weed["id"] if weed else "",
+            "detail": detail,
+        })
+
+    def _record(self, p) -> dict | None:
+        """The weed record for world point p, or None."""
+        best, bd = None, self.same_r
+        for w in self.weeds:
+            d = math.dist(p, (w["x"], w["y"]))
+            if d < bd:
+                best, bd = w, d
+        return best
+
+    def _new_record(self, p, now: float) -> dict:
+        w = {"id": len(self.weeds) + 1, "x": p[0], "y": p[1],
+             "found_t": round(now, 2),
+             "found_robot_x": round(self.px, 3),
+             "found_robot_y": round(self.py, 3),
+             "found_range": round(math.dist(p, (self.px, self.py)), 3),
+             "face_t": "", "face_turn_deg": "",
+             "spray_t": "", "spray_end_t": "",
+             "spray_robot_x": "", "spray_robot_y": "",
+             "spray_range": "", "spray_heading_err_deg": "",
+             "camera_hits_while_facing": "", "status": "found"}
+        self.weeds.append(w)
+        return w
+
+    def _mark(self, now: float, kind: str) -> None:
+        """Fill the current target's record for FACE / SPRAY / done / skip."""
+        if self.target is None:
+            return
+        w = self._record(self.target) or self._new_record(self.target, now)
+        w["x"], w["y"] = round(self.target[0], 3), round(self.target[1], 3)
+        dx, dy = self.target[0] - self.px, self.target[1] - self.py
+        herr = math.degrees(wrap(math.atan2(dy, dx) - self.pyaw))
+        if kind == "face":
+            w["face_t"] = round(now, 2)
+            w["face_turn_deg"] = round(herr, 1)
+        elif kind == "spray":
+            w["spray_t"] = round(now, 2)
+            w["spray_robot_x"] = round(self.px, 3)
+            w["spray_robot_y"] = round(self.py, 3)
+            w["spray_range"] = round(math.hypot(dx, dy), 3)
+            w["spray_heading_err_deg"] = round(herr, 1)
+            if self.face_before_spray:
+                w["camera_hits_while_facing"] = self.face_hits
+            w["status"] = "spraying"
+        elif kind == "sprayed":
+            w["spray_end_t"] = round(now, 2)
+            w["status"] = "sprayed"
+        elif kind == "skipped":
+            w["status"] = "skipped"
+        if kind in ("face", "spray") and self.events:
+            # the state change just logged this; tag it with the weed
+            self.events[-1]["weed_id"] = w["id"]
+        else:
+            self._event(now, kind.upper(), "", w)
+
+    def summary(self) -> dict:
+        """One-line numbers for the run: what the results slide needs."""
+        done = [w for w in self.weeds if w["status"] == "sprayed"]
+        herr = [abs(w["spray_heading_err_deg"]) for w in done
+                if w["spray_heading_err_deg"] != ""]
+        t0 = self.t_start if self.t_start is not None else 0.0
+        t1 = self.t_end if self.t_end is not None else \
+            (self.events[-1]["t"] if self.events else t0)
+        return {
+            "final_state": self.state,
+            "duration_s": round(t1 - t0, 1),
+            "path_length_m": round(self.path_len, 3),
+            "weeds_found": len(self.weeds),
+            "weeds_sprayed": len(done),
+            "weeds_skipped": sum(1 for w in self.weeds if w["status"] == "skipped"),
+            "weeds_not_reached": sum(1 for w in self.weeds
+                                     if w["status"] in ("found", "spraying")),
+            "mean_spray_heading_err_deg": (round(sum(herr) / len(herr), 2)
+                                           if herr else ""),
+            "max_spray_heading_err_deg": round(max(herr), 2) if herr else "",
+            "safety_stops": sum(1 for e in self.events
+                                if e["event"] == "SAFETY_STOP"),
+        }
 
     def _is_sprayed(self, p) -> bool:
         return any(math.dist(p, s) < self.same_r for s in self.sprayed)
@@ -307,9 +471,14 @@ class MissionLogic:
                 a = 0.3
                 k[0] += a * (p[0] - k[0])
                 k[1] += a * (p[1] - k[1])
+                rec = self._record((k[0], k[1]))
+                if rec is not None and rec["status"] == "found":
+                    rec["x"], rec["y"] = round(k[0], 3), round(k[1], 3)
                 if self.target is not None and \
                         math.dist((k[0], k[1]), self.target) < self.same_r:
                     self.target = (k[0], k[1])
+                    if self.state == "FACE":
+                        self.face_hits += 1
                 return
 
         if self.state in ("SPRAY", "DONE"):
@@ -338,6 +507,9 @@ class MissionLogic:
             if any(math.dist(q, (k[0], k[1])) < self.same_r for k in self.known):
                 continue
             self.known.append([c[0], c[1]])
+            self._event(now, "WEED_FOUND",
+                        f"at ({c[0]:.2f}, {c[1]:.2f})",
+                        self._new_record((c[0], c[1]), now))
             self.log.append(
                 f"[{now:7.1f}s] {self.state:8s} weed {len(self.known)} found at "
                 f"({c[0]:.2f}, {c[1]:.2f})")
@@ -361,14 +533,22 @@ class MissionLogic:
                 self.log.append(
                     f"[{now:7.1f}s] SAFETY   obstacle at {distance:.2f} m, "
                     f"holding position")
+                self._event(now, "SAFETY_STOP", f"obstacle at {distance:.2f} m")
         else:
             if self.blocked_since is not None:
                 self.log.append(f"[{now:7.1f}s] SAFETY   way is clear again")
+                self._event(now, "SAFETY_CLEAR")
             self.blocked_since = None
 
     # -- control step: robot pose in, (vx, wz, spray) out --------------------
     def step(self, x: float, y: float, yaw: float, now: float):
-        self.px, self.py = x, y
+        if self.t_start is None:
+            self.px, self.py, self.pyaw = x, y, yaw
+            self.t_start = now
+            self._event(now, "START", f"{len(self.waypoints)} waypoints")
+        else:
+            self.path_len += math.hypot(x - self.px, y - self.py)
+        self.px, self.py, self.pyaw = x, y, yaw
         if self.state == "PATROL":
             if self.wp_i >= len(self.waypoints):
                 if self._sweep_up(now):
@@ -391,6 +571,15 @@ class MissionLogic:
                     td = math.hypot(k[0] - x, k[1] - y)
                     if td <= self.spray_reach:
                         self.target = (k[0], k[1])
+                        if self.face_before_spray:
+                            self.face_hits = 0
+                            bearing = wrap(math.atan2(k[1] - y, k[0] - x) - yaw)
+                            self._set("FACE", now,
+                                      f"weed at ({k[0]:.2f}, {k[1]:.2f}) in reach, "
+                                      f"{td:.2f} m away; turning "
+                                      f"{math.degrees(bearing):+.0f} deg to point "
+                                      f"camera and lidar at it")
+                            return 0.0, 0.0, False
                         self._set("SPRAY", now,
                                   f"level with weed at ({k[0]:.2f}, {k[1]:.2f}), "
                                   f"{td:.2f} m to the side")
@@ -419,6 +608,28 @@ class MissionLogic:
                     return 0.0, 0.0, False
             return vx, wz, False
 
+        if self.state == "FACE":
+            dx, dy = self.target[0] - x, self.target[1] - y
+            herr = wrap(math.atan2(dy, dx) - yaw)
+            timed_out = now - self.t_state > self.face_timeout
+            if abs(herr) <= self.face_tol or timed_out:
+                ahead = ("lidar arc clear" if self.obstacle > math.hypot(dx, dy)
+                         else f"lidar return at {self.obstacle:.2f} m in the way")
+                self._set("SPRAY", now,
+                          (f"facing weed ({math.degrees(herr):+.1f} deg off), "
+                           if not timed_out else
+                           f"could not settle heading in {self.face_timeout:.0f}s, "
+                           f"spraying {math.degrees(herr):+.1f} deg off, ")
+                          + f"{math.hypot(dx, dy):.2f} m away, camera saw it "
+                          f"{self.face_hits}x while turning, {ahead}")
+                return 0.0, 0.0, True
+            # Proportional turn with a floor, so the last few degrees do not
+            # take forever: a hexapod's gait barely turns below ~0.08 rad/s.
+            wz = max(-self.max_ang, min(self.max_ang, 1.5 * herr))
+            if abs(wz) < 0.10:
+                wz = math.copysign(0.10, herr)
+            return 0.0, wz, False
+
         if self.state == "SEARCH":
             if self.last_yaw is not None:
                 self.turned += wrap(yaw - self.last_yaw)
@@ -444,6 +655,7 @@ class MissionLogic:
                 self._set("SPRAY", now, f"arrived, {dist:.2f} m from stem")
                 return 0.0, 0.0, True
             if now - self.t_state > self.approach_timeout:
+                self._mark(now, "skipped")
                 self.sprayed.append(self.target)     # skip it, don't loop
                 self._rejoin_lane(x, y)
                 self._resume(now, "approach timed out, skipping stem")
@@ -460,6 +672,7 @@ class MissionLogic:
             if self.blocked_since is not None:
                 vx = 0.0
                 if now - self.blocked_since > self.blocked_timeout:
+                    self._mark(now, "skipped")
                     self.sprayed.append(self.target)   # unreachable, skip it
                     self._rejoin_lane(x, y)
                     self._resume(
@@ -470,6 +683,7 @@ class MissionLogic:
 
         if self.state == "SPRAY":
             if now - self.t_state >= self.spray_time:
+                self._mark(now, "sprayed")
                 self.sprayed.append(self.target)
                 n = len(self.sprayed)
                 if n >= self.max_stems:
@@ -481,6 +695,89 @@ class MissionLogic:
             return 0.0, 0.0, True
 
         return 0.0, 0.0, False                  # DONE
+
+
+# ----------------------------------------------------------------------------
+# PART 1b: the run log on disk. No ROS either, so it is tested with the logic.
+# ----------------------------------------------------------------------------
+EVENT_FIELDS = ["t", "event", "state", "robot_x", "robot_y", "robot_yaw_deg",
+                "weed_id", "detail"]
+WEED_FIELDS = ["id", "status", "x", "y", "found_t", "found_range",
+               "found_robot_x", "found_robot_y", "face_t", "face_turn_deg",
+               "spray_t", "spray_end_t", "spray_range", "spray_robot_x",
+               "spray_robot_y", "spray_heading_err_deg",
+               "camera_hits_while_facing"]
+
+
+def _yaml_scalar(v) -> str:
+    if v is None or v == "":
+        return "null"
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    if hasattr(v, "__iter__") and not isinstance(v, (str, bytes, dict)):
+        return "[" + ", ".join(_yaml_scalar(x) for x in v) + "]"
+    t = str(v).replace('"', "'")
+    return f'"{t}"'
+
+
+class MissionRecorder:
+    """
+    One directory per run:
+
+        events.csv    every state change, weed found, face, spray, safety stop
+                      appended as it happens, so a crash loses nothing
+        path.csv      the robot's believed pose once per flush (1 Hz)
+        weeds.csv     one row per weed, rewritten whenever it changes
+        summary.yaml  the run's numbers plus every parameter it ran with,
+                      so a result can always be traced to its settings
+
+    tools/mission_report.py reads the directory and adds ground truth.
+    """
+
+    def __init__(self, directory: str, meta: dict | None = None) -> None:
+        import csv
+        import os
+        self._csv = csv
+        self.dir = directory
+        os.makedirs(directory, exist_ok=True)
+        self.meta = dict(meta or {})
+        self.n_written = 0
+        self._ev = open(os.path.join(directory, "events.csv"), "w", newline="")
+        self._evw = csv.DictWriter(self._ev, fieldnames=EVENT_FIELDS)
+        self._evw.writeheader()
+        self._ev.flush()
+        self._path = open(os.path.join(directory, "path.csv"), "w", newline="")
+        self._path.write("t,x,y,yaw_deg,state\n")
+
+    def flush(self, logic: "MissionLogic", now: float | None = None) -> None:
+        import os
+        for e in logic.events[self.n_written:]:
+            self._evw.writerow(e)
+        self.n_written = len(logic.events)
+        self._ev.flush()
+        if logic.t_start is not None and now is not None:
+            self._path.write(f"{now:.2f},{logic.px:.3f},{logic.py:.3f},"
+                             f"{math.degrees(logic.pyaw):.1f},{logic.state}\n")
+            self._path.flush()
+        with open(os.path.join(self.dir, "weeds.csv"), "w", newline="") as f:
+            w = self._csv.DictWriter(f, fieldnames=WEED_FIELDS,
+                                     extrasaction="ignore")
+            w.writeheader()
+            for r in logic.weeds:
+                w.writerow(r)
+        lines = ["summary:"]
+        lines += [f"  {k}: {_yaml_scalar(v)}" for k, v in logic.summary().items()]
+        lines.append("parameters:")
+        lines += [f"  {k}: {_yaml_scalar(v)}" for k, v in sorted(self.meta.items())]
+        with open(os.path.join(self.dir, "summary.yaml"), "w") as f:
+            f.write("\n".join(lines) + "\n")
+
+    def close(self, logic: "MissionLogic") -> None:
+        self.flush(logic)
+        self._ev.close()
+        self._path.close()
 
 
 # ----------------------------------------------------------------------------
@@ -506,7 +803,9 @@ def main() -> None:
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import LaserScan
     from std_msgs.msg import Bool, String
-    from gazebo_msgs.srv import SpawnEntity
+    from gazebo_msgs.srv import DeleteEntity, SpawnEntity
+    from geometry_msgs.msg import Point
+    from visualization_msgs.msg import Marker
     from tf2_ros import Buffer, TransformListener
 
     # Visual only, static, no collision and no inertia: this is a picture of
@@ -558,6 +857,50 @@ def main() -> None:
   </model>
 </sdf>"""
 
+    # THE JET. A fan of four translucent cylinders widening from the tip to
+    # the plant, plus a few droplets where it lands. Gazebo Classic has no
+    # cone primitive, so the taper is built from stepped cylinders. Static and
+    # visual-only for the same reasons as the patch above; it exists only for
+    # the seconds SPRAY lasts and is deleted afterwards.
+    def jet_sdf(name: str, length: float) -> str:
+        segs = []
+        n = 4
+        for i in range(n):
+            seg = length / n
+            z = seg * (i + 0.5)
+            r = 0.004 + 0.022 * (i + 0.5) / n
+            a = 0.55 - 0.08 * i
+            segs.append(f"""
+      <visual name="fan_{i}">
+        <pose>0 0 {z:.4f} 0 0 0</pose>
+        <geometry><cylinder><radius>{r:.4f}</radius><length>{seg:.4f}</length></cylinder></geometry>
+        <material>
+          <ambient>0.20 0.50 0.80 {a:.2f}</ambient>
+          <diffuse>0.40 0.80 1.00 {a:.2f}</diffuse>
+        </material>
+        <transparency>{1.0 - a:.2f}</transparency>
+      </visual>""")
+        for j, (ox, oy, rr) in enumerate(((0.02, 0.0, 0.014),
+                                          (-0.015, 0.015, 0.011),
+                                          (0.0, -0.02, 0.010))):
+            segs.append(f"""
+      <visual name="drop_{j}">
+        <pose>{ox} {oy} {length - 0.01:.4f} 0 0 0</pose>
+        <geometry><sphere><radius>{rr}</radius></sphere></geometry>
+        <material>
+          <ambient>0.20 0.50 0.80 0.5</ambient>
+          <diffuse>0.40 0.80 1.00 0.5</diffuse>
+        </material>
+      </visual>""")
+        return f"""<?xml version="1.0"?>
+<sdf version="1.6">
+  <model name="{name}">
+    <static>true</static>
+    <link name="link">{''.join(segs)}
+    </link>
+  </model>
+</sdf>"""
+
     class StemMission(Node):
         def __init__(self) -> None:
             super().__init__("stem_mission")
@@ -582,6 +925,11 @@ def main() -> None:
                 # How far the nozzle throws sideways. 0.0 disables treating
                 # in passing and restores the drive-at-the-weed behaviour.
                 spray_reach=(d("spray_reach", 0.0).value or None),
+                # Turn the body (and with it camera and lidar) to face the
+                # weed before spraying. See MissionLogic.
+                face_before_spray=d("face_before_spray", False).value,
+                face_tol=math.radians(d("face_tol_deg", 5.0).value),
+                face_timeout=d("face_timeout", 20.0).value,
             )
             # Half-angle of the arc the safety stop watches, each side of
             # straight ahead. Wide enough to cover the body, narrow enough
@@ -589,7 +937,20 @@ def main() -> None:
             self.safety_arc = float(d("safety_arc_deg", 35.0).value)
             self.marker_radius = d("marker_radius", 0.11).value
             self.spawn_markers = d("spawn_markers", True).value
+            # "world" = ground truth from body_driver (the old demo).
+            # "map"   = the SLAM estimate: map -> odom from slam_toolbox,
+            #           odom -> base_link from leg odometry. Everything this
+            #           node does, route, weed memory and spraying, then runs
+            #           on what the robot believes, not on what Gazebo knows.
             self.world = d("world_frame", "world").value
+            # Where the jet leaves the robot, and where on the plant it aims.
+            self.nozzle_frame = d("nozzle_frame", "spray_nozzle_tip").value
+            self.aim_height = float(d("spray_aim_height", 0.12).value)
+            self.show_jet = bool(d("show_jet", True).value)
+            # Run log. One directory per run under log_dir, named by start
+            # time and run_label (farm.launch.py passes the target colour).
+            log_dir = d("log_dir", "~/.ros/mission_logs").value
+            label = d("run_label", "").value
             self.tf = Buffer()
             TransformListener(self.tf, self)
 
@@ -602,17 +963,55 @@ def main() -> None:
             self.create_subscription(LaserScan, "/scan", self.on_scan,
                                      qos_profile_sensor_data)
             self.spawn_cli = self.create_client(SpawnEntity, "/spawn_entity")
+            self.delete_cli = self.create_client(DeleteEntity, "/delete_entity")
+            self.pub_jet = self.create_publisher(Marker, "/spray/marker", 10)
+            self.pub_target = self.create_publisher(
+                PointStamped, "/spray/target", 10)
+            self.jet_name: str | None = None
+
+            import os
+            import time as _time
+            stamp = _time.strftime("%Y%m%d_%H%M%S")
+            run_dir = os.path.join(os.path.expanduser(log_dir),
+                                   stamp + (f"_{label}" if label else ""))
+            meta = {name: p.value for name, p in self._parameters.items()}
+            meta["run_started_wall"] = _time.strftime("%Y-%m-%d %H:%M:%S")
+            try:
+                self.rec = MissionRecorder(run_dir, meta)
+                self.get_logger().info(f"mission log: {run_dir}")
+            except Exception as e:
+                self.rec = None
+                self.get_logger().warn(f"mission log disabled: {e}")
+            self.create_timer(1.0, self.flush_log)
             self.prev_state = self.logic.state
             self.n_marker = 0
             self.create_timer(0.1, self.on_timer)
             self.n_log = 0
             self.get_logger().info("stem_mission up, waiting for TF world -> base_link")
 
-        def pose(self):
-            try:
-                t = self.tf.lookup_transform(self.world, "base_link", Time())
-            except Exception:
-                return None
+        def pose(self, stamp=None):
+            """
+            Robot pose in world_frame. With a stamp, the pose AT that time.
+
+            A camera frame is rendered, detected and delivered some tens of
+            milliseconds before this callback runs, and under SLAM the map
+            frame itself is corrected in jumps. Converting a detection with
+            the LATEST pose smears it along the path while the robot turns;
+            converting it with the pose at the image's own timestamp does
+            not. Falls back to the latest pose if TF has not got that time.
+            """
+            t = None
+            if stamp is not None:
+                try:
+                    t = self.tf.lookup_transform(
+                        self.world, "base_link", Time.from_msg(stamp))
+                except Exception:
+                    t = None
+            if t is None:
+                try:
+                    t = self.tf.lookup_transform(self.world, "base_link", Time())
+                except Exception:
+                    return None
             q = t.transform.rotation
             yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
             return t.transform.translation.x, t.transform.translation.y, yaw
@@ -621,7 +1020,7 @@ def main() -> None:
             return self.get_clock().now().nanoseconds * 1e-9
 
         def on_stem(self, msg: PointStamped) -> None:
-            p = self.pose()
+            p = self.pose(msg.header.stamp)
             if p is None:
                 return
             x, y, yaw = p
@@ -651,6 +1050,73 @@ def main() -> None:
             req.reference_frame = "world"
             self.spawn_cli.call_async(req)      # fire and forget, on purpose
 
+        def nozzle_world(self):
+            """World position of the nozzle tip, or None if TF lacks it."""
+            try:
+                t = self.tf.lookup_transform(self.world, self.nozzle_frame, Time())
+            except Exception:
+                return None
+            v = t.transform.translation
+            return (v.x, v.y, v.z)
+
+        def jet_on(self, tx: float, ty: float) -> None:
+            """Draw the jet from the nozzle to the weed: Gazebo and RViz."""
+            start = self.nozzle_world()
+            if start is None:
+                self.get_logger().warn(
+                    f"no TF {self.world} -> {self.nozzle_frame}; is the "
+                    f"nozzle in the URDF (enable_nozzle:=true)? spraying "
+                    f"without drawing the jet")
+                return
+            end = (tx, ty, self.aim_height)
+            length, q = jet_geometry(start, end)
+
+            tgt = PointStamped()
+            tgt.header.stamp = self.get_clock().now().to_msg()
+            tgt.header.frame_id = self.world
+            tgt.point.x, tgt.point.y, tgt.point.z = end
+            self.pub_target.publish(tgt)
+
+            # RViz: an arrow from nozzle to plant
+            m = Marker()
+            m.header = tgt.header
+            m.ns, m.id = "spray_jet", 0
+            m.type, m.action = Marker.ARROW, Marker.ADD
+            m.points = [Point(x=start[0], y=start[1], z=start[2]),
+                        Point(x=end[0], y=end[1], z=end[2])]
+            m.scale.x, m.scale.y, m.scale.z = 0.02, 0.05, 0.06
+            m.color.r, m.color.g, m.color.b, m.color.a = 0.3, 0.7, 1.0, 0.8
+            self.pub_jet.publish(m)
+
+            self.get_logger().info(
+                f"SPRAY  nozzle ({start[0]:.2f}, {start[1]:.2f}, {start[2]:.3f}) "
+                f"-> weed ({tx:.2f}, {ty:.2f}), throw {length:.2f} m")
+
+            if not (self.show_jet and self.spawn_cli.service_is_ready()):
+                return
+            self.jet_name = f"spray_jet_{self.n_marker}"
+            req = SpawnEntity.Request()
+            req.name = self.jet_name
+            req.xml = jet_sdf(self.jet_name, length)
+            req.initial_pose.position.x = float(start[0])
+            req.initial_pose.position.y = float(start[1])
+            req.initial_pose.position.z = float(start[2])
+            (req.initial_pose.orientation.x, req.initial_pose.orientation.y,
+             req.initial_pose.orientation.z, req.initial_pose.orientation.w) = q
+            req.reference_frame = "world"
+            self.spawn_cli.call_async(req)
+
+        def jet_off(self) -> None:
+            m = Marker()
+            m.header.frame_id = self.world
+            m.ns, m.id, m.action = "spray_jet", 0, Marker.DELETE
+            self.pub_jet.publish(m)
+            if self.jet_name and self.delete_cli.service_is_ready():
+                req = DeleteEntity.Request()
+                req.name = self.jet_name
+                self.delete_cli.call_async(req)
+            self.jet_name = None
+
         def on_scan(self, msg: LaserScan) -> None:
             """Closest valid return inside the forward arc."""
             half = math.radians(self.safety_arc)
@@ -674,6 +1140,9 @@ def main() -> None:
             if self.logic.state == "SPRAY" and self.prev_state != "SPRAY" \
                     and self.logic.target is not None:
                 self.spray_marker(*self.logic.target)
+                self.jet_on(*self.logic.target)
+            if self.prev_state == "SPRAY" and self.logic.state != "SPRAY":
+                self.jet_off()
             self.prev_state = self.logic.state
             cmd = Twist()
             cmd.linear.x, cmd.angular.z = float(vx), float(wz)
@@ -684,7 +1153,22 @@ def main() -> None:
                 self.get_logger().info(self.logic.log[self.n_log])
                 self.n_log += 1
 
+        def flush_log(self) -> None:
+            if self.rec is not None:
+                try:
+                    self.rec.flush(self.logic, self.now_s())
+                except Exception as e:
+                    self.get_logger().warn(f"mission log write failed: {e}",
+                                           throttle_duration_sec=10.0)
+
         def stop(self) -> None:
+            if self.rec is not None:
+                try:
+                    self.rec.close(self.logic)
+                    print(f"stem_mission: log saved in {self.rec.dir}")
+                except Exception:
+                    pass
+            self.jet_off()
             self.pub_cmd.publish(Twist())
             self.pub_spray.publish(Bool(data=False))
 

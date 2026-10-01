@@ -118,6 +118,12 @@ class BodyDriver(Node):
         self.declare_parameter("command_tau", gp.command_tau)
         self.declare_parameter("velocity_deadband", gp.velocity_deadband)
         self.declare_parameter("stance_radius", gp.stance_radius)
+        # Whether to publish world -> base_link. TRUE keeps every existing
+        # launch working. FALSE is the SLAM configuration: base_link then
+        # gets its parent from leg odometry (odom -> base_link) and slam
+        # (map -> odom), and this node only moves the Gazebo model. The
+        # ground truth is still available, untouched, on /odom from p3d.
+        self.declare_parameter("publish_tf", True)
 
         self.model = str(self.get_parameter("model_name").value)
         self.rate = float(self.get_parameter("rate").value)
@@ -127,6 +133,7 @@ class BodyDriver(Node):
         self.tau = float(self.get_parameter("command_tau").value)
         self.deadband = float(self.get_parameter("velocity_deadband").value)
         self.stance_radius = float(self.get_parameter("stance_radius").value)
+        self.publish_tf_on = bool(self.get_parameter("publish_tf").value)
 
         # World pose being integrated.
         self.x = 0.0
@@ -214,7 +221,8 @@ class BodyDriver(Node):
         self.yaw += self.wz * dt
 
         self.publish_pose()
-        self.publish_tf()
+        if self.publish_tf_on:
+            self.publish_tf()
 
     # ----------------------------------------------------------------------
     def publish_pose(self) -> None:

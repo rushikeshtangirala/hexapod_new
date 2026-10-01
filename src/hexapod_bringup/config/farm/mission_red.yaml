@@ -1,0 +1,13 @@
+# stem_mission overrides for target:=red, on top of mission.yaml.
+stem_mission:
+  ros__parameters:
+    max_stems: 10
+    # 0.60 rather than 0.70: the red weeds sit 0.46 and 0.53 m off the lane,
+    # so 0.60 waits until the robot is nearly level and the jet goes out
+    # sideways instead of on a long diagonal at the edge of its reach.
+    spray_reach: 0.60
+    # Stop, turn the body until camera and lidar point straight at the weed,
+    # then spray. Turning in place never moves the feet off the lane.
+    face_before_spray: true
+    face_tol_deg: 5.0
+    face_timeout: 20.0

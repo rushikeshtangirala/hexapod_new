@@ -1,0 +1,32 @@
+summary:
+  final_state: "DONE"
+  duration_s: 69.2
+  path_length_m: 4.071
+  weeds_found: 2
+  weeds_sprayed: 2
+  weeds_skipped: 0
+  weeds_not_reached: 0
+  mean_spray_heading_err_deg: 4.55
+  max_spray_heading_err_deg: 4.8
+  safety_stops: 0
+parameters:
+  blocked_timeout: 15.0
+  face_before_spray: true
+  face_timeout: 20.0
+  face_tol_deg: 5.0
+  log_dir: "~/.ros/mission_logs"
+  max_angular_speed: 0.3
+  max_linear_speed: 0.08
+  max_stems: 10
+  note: "offline simulation, tools/test_mission_log.py"
+  nozzle_frame: "spray_nozzle_tip"
+  patrol_waypoints: [0.8, 0.51, 1.6, 0.51, 2.4, 0.51, 3.2, 0.51, 4.2, 0.51]
+  run_label: "red"
+  safety_arc_deg: 25.0
+  safety_distance: 0.3
+  spray_aim_height: 0.12
+  spray_reach: 0.6
+  spray_time: 3.0
+  standoff: 0.45
+  waypoint_tol: 0.25
+  world_frame: "map"

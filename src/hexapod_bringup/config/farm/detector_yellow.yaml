@@ -1,0 +1,11 @@
+# stem_detector, target:=yellow (the earlier demo: yellow plants are weeds,
+# the red one is a decoy). Loaded by farm.launch.py; checked against the world
+# by tools/verify_vision.py.
+stem_detector:
+  ros__parameters:
+    h_min: 24                # measured; see tools/tune_detector.py
+    h_max: 44
+    s_min: 120               # 175 rejected every real pixel
+    v_min: 150               # crop <= 133, weed 242
+    min_area_px: 40.0
+    min_aspect: 1.2          # the whole weed is yellow, tall and thin

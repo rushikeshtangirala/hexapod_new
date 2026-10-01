@@ -1,0 +1,8 @@
+# weed_mapper for farm.launch.py. map_frame is set by the launch file from
+# localization:= (map under SLAM, world on ground truth).
+weed_mapper:
+  ros__parameters:
+    assoc_radius: 0.25       # a detection this close joins an existing weed
+    confirm_hits: 3          # sightings before a candidate becomes a weed
+    candidate_ttl: 3.0       # seconds an unconfirmed candidate survives
+    output_file: ~/.ros/weed_map.yaml
