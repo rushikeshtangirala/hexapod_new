@@ -32,3 +32,4 @@ desktop.ini
 
 # stale git lock files moved aside when the sandbox could not delete them
 .git/_stale/
+*.db3
